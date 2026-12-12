@@ -1,0 +1,4 @@
+<paths>
+    <external-files-path name="library" path="."/>
+    <files-path name="imports" path="."/>
+</paths>

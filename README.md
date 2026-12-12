@@ -1,88 +1,31 @@
-# FLUX - Android
+# FLUX for Android
 
-> Mobile 1:1 Android version of the FLUX BDIX Media Streaming Application.
+Native Kotlin media browser for Android 8.0 and later. The app uses Android views, VideoLAN libVLC and the FLUX Teleparty protocol over Syncplay.
 
-## Overview
-FLUX-Android brings the full FLUX experience from the native Windows desktop app to Android smartphones, tablets, and Android TV devices. It connects directly to BDIX high-speed entertainment networks (Dhaka Flix & ICC FTP) with hardware-accelerated video playback, offline downloads, bookmarks, and seamless fallback streaming.
+## Build
 
----
+Use JDK 21, Android SDK Platform 35 and Android Build Tools 35.0.0. Set ANDROID_HOME or configure sdk.dir in local.properties for your machine. Run from the repository root.
 
-## Features
-- **1:1 Native FLUX Experience**: Pixel-perfect replication of FLUX's Discord-inspired dark design tokens (`#1E1F22`, `#2B2D31`, `#5865F2`).
-- **Server 1 — Dhaka Flix (`172.16.50.*`)**: Direct streaming of 1080p, 4K, Dual Audio movies, TV shows, and anime.
-- **Server 2 — ICC FTP (`10.16.100.*`)**: Live PHP database search and streaming across ICC's multi-server cluster.
-- **Fast Mirror (HD)**: Clean, high-speed secondary web stream (`autoembed.co`) for when outside BDIX Wi-Fi coverage.
-- **Hardware-Accelerated Playback**:
-  - Direct in-app playback for `.mkv` and `.mp4` using WebAssembly container demuxing and GPU hardware decoding.
-  - Native **Open in VLC** button to launch full hardware-accelerated playback in VLC for Android (`org.videolan.vlc`).
-- **Mobile Touch Controls**:
-  - Tap to toggle controls, scrub bar, aspect ratio toggle (contain, cover, fill).
-  - Double-tap left/right to skip ±10 seconds.
-  - Resume playback toast ("Resume from 01:23:45?").
-- **Android System Integration**:
-  - Immersive fullscreen playback with auto-hiding status bar via `@capacitor/status-bar`.
-  - Auto-unlocking screen orientation for landscape video via `@capacitor/screen-orientation`.
-  - Android hardware/gesture Back button navigation via `@capacitor/app`.
-  - Native bottom navigation bar (Home, Search, Saved, Library, Settings).
-  - Cleartext HTTP network security enabled for direct BDIX local IP communication.
-
----
-
-## Project Structure
-```
-FLUX-Android/
-├── android/                   # Native Android Studio Project
-│   ├── app/
-│   │   ├── build.gradle       # App Gradle configuration
-│   │   └── src/main/
-│   │       ├── AndroidManifest.xml
-│   │       └── res/xml/network_security_config.xml
-│   ├── build.gradle
-│   ├── gradle/
-│   └── local.properties
-├── src/                       # TypeScript React Source Code
-│   ├── components/            # UI Components (PlayerView, SearchResultCard, etc.)
-│   ├── pages/                 # Home, Search, Bookmarks, Library
-│   ├── services/              # BDIX & ICC FTP API Services
-│   ├── stores/                # Zustand State Stores
-│   └── utils/                 # Media title and resolution parsers
-├── public/                    # Assets, WASM decoders, icons
-├── capacitor.config.ts        # Capacitor Native App Configuration
-├── FLUX-Android.apk           # Pre-built debug APK ready to install
-└── package.json
+```sh
+./gradlew assembleDebug testDebugUnitTest lintDebug
+adb install -r build/outputs/apk/debug/FLUX-android-debug.apk
 ```
 
----
+The debug APK contains the native VLC libraries for multiple CPU architectures. Use a separate signing key for distribution.
 
-## Building the APK
+## Using FLUX
 
-### Prerequisites
-- Node.js v18+
-- OpenJDK 17 or 21 (Pre-configured at `C:\Users\shifa\.jdk\jdk-21.0.12.1+1`)
-- Android SDK (Pre-configured at `C:\Users\shifa\AppData\Local\Android\Sdk`)
+- Browse shows Continue Watching and Top Picks. Tap Search or pull down to choose Dhaka Flix, ICC FTP or Circle FTP. Provider access depends on BDIX connectivity. Settings → Media Servers includes connection tests and the optional ICC token.
+- Long-press a card for bookmarks, sharing and downloads. Library supports direct HTTP or HTTPS streams, document imports, downloads and local playback. Viewing cache is off by default.
+- In the player, double-tap either side to seek. Drag vertically on the left for brightness or on the right for volume. Tap CC for tracks and subtitle import. Online search uses an OpenSubtitles application API key. The playback menu includes picture-in-picture, delays, speed and equalizer presets.
+- Open Teleparty to create a room or enter a five-digit code. Each participant needs access to the provider. Teleparty exchanges provider identifiers and playback events over a TLS connection to the relay. Local files and arbitrary stream URLs cannot be shared.
 
-### One-Click APK Build
-```powershell
-npm run build:apk
-```
-The output APK is automatically placed in the project root as `FLUX-Android.apk`.
+## Project layout
 
-### One-Click Emulator Testing
-Double-click `run.bat` or run:
-```powershell
-.\run.bat
-```
-*(Starts the Android emulator, optimizes performance settings, installs `FLUX-Android.apk`, and opens the app automatically).*
+The Android Gradle source set maps directly to Sources. Browse, Catalog, Library, Player, Resources and Teleparty follow the iOS grouping. Several related Swift files share a Kotlin file. Android packaging uses AndroidManifest.xml and res. JVM tests live under src/test/java/app/flux.
 
-### Opening in Android Studio
-```powershell
-npm run cap:open
-```
-Or open the `android/` directory directly in Android Studio.
+## Verification and limits
 
-### Installing on Device via ADB
-Connect your phone with USB Debugging enabled and run:
-```powershell
-adb install -r FLUX-Android.apk
-```
-Or copy `FLUX-Android.apk` directly to your phone and install it via your file manager.
+The Android 15 x86_64 emulator ran the debug APK. Playback tests used a generated two-minute MP4 over a local HTTP connection and a downloaded copy. Checks covered poster rendering, bookmarks, playback resume and picture-in-picture. The JVM suite covers episode ordering, poster metadata, Teleparty media identifiers and framing, a loopback TLS handshake, chat exchange and refusal of a rejected upgrade.
+
+Live cross-device Teleparty synchronization, BDIX provider responses, OpenSubtitles account access and physical Android hardware remain unverified. Native Android controls, typography, menus, animations and picture-in-picture differ from SwiftUI. Android DownloadManager handles transfer scheduling and retries. The iOS manual pause and resume controls are absent. Folder paths appear as grouped labels. Search recovery and artwork inheritance are simplified.
