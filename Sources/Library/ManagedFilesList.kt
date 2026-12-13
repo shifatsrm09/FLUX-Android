@@ -52,12 +52,12 @@ fun FLUXApp.managedFiles(files: List<Item>) {
         .forEach { (folder, list) ->
             if (folder in listOf("Downloads", "Imports", "Viewing cache")) {
                 section(folder)
-                grid(list)
+                grid(list, personal = true)
             } else
                 option(folder, "${list.size} files ›") {
                     push {
                         heading(folder, button("Select") { push { selectFiles(list) } })
-                        grid(list)
+                        grid(list, personal = true)
                     }
                 }
         }
@@ -84,7 +84,7 @@ private fun FLUXApp.selectFiles(list: List<Item>) {
     }
     for (item in list.filter { it.url in available }) {
         val box = CheckBox(this)
-        box.text = item.title
+        box.text = item.displayTitle(enabled("mediaTitleNormalization"))
         box.setOnCheckedChangeListener { _, on ->
             if (on) selected.add(item) else selected.remove(item)
         }

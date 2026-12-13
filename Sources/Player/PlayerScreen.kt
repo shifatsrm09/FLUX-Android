@@ -14,8 +14,9 @@ import org.videolan.libvlc.util.VLCVideoLayout
 
 fun FLUXApp.play(item: Item, remote: Boolean = false) {
     generation++
+    val preset = player?.equalizer ?: 0
     player?.release()
-    player = PlayerScreen(this, item)
+    player = PlayerScreen(this, item, preset)
     player!!.start()
     if (!remote) party?.opened(item)
 }
@@ -24,23 +25,22 @@ fun FLUXApp.dismissPlayer() {
     val active = player ?: return
     if (party?.active == true) {
         active.minimize()
-        window.attributes = window.attributes.apply { screenBrightness = -1f }
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         render()
     } else closePlayer()
 }
 
 fun FLUXApp.closePlayer() {
+    sleepDeadline = 0L
     party?.suspendPlayback()
     player?.release()
     player = null
     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    window.attributes = window.attributes.apply { screenBrightness = -1f }
     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     render()
 }
 
-class PlayerScreen(val app: FLUXApp, val item: Item) {
+class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
     val lib = LibVLC(app, arrayListOf("--network-caching=1500"))
     val vlc = MediaPlayer(lib)
     val controls = app.column()
@@ -50,6 +50,44 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
         private set
 
     private var miniToggle: TextView? = null
+    private val hud = app.label("", 15, true)
+    private val hideHud = Runnable { hud.visibility = View.GONE }
+    private val light = LevelBar(app, true) { value ->
+        app.window.attributes = app.window.attributes.apply { screenBrightness = value.coerceAtLeast(.01f) }
+        reveal()
+    }
+    private val sound = LevelBar(app, false) { value ->
+        vlc.setVolume((value * 100).toInt())
+        reveal()
+    }
+
+    private fun brightness(): Float = app.window.attributes.screenBrightness.takeIf { it >= 0 }
+        ?: (android.provider.Settings.System.getInt(app.contentResolver,
+            android.provider.Settings.System.SCREEN_BRIGHTNESS, 128) / 255f).coerceIn(.01f, 1f)
+
+    private val spinner = ProgressBar(app)
+    private val durationLabel = app.label("", 13, true)
+    private var popup: PopupWindow? = null
+    private var endTimer = false
+    var equalizer = preset
+        private set
+    private val unlock = PlayerButton(app, PlayerGlyph.LOCK, "Unlock controls and rotation") {
+        locked = false
+        app.requestedOrientation = oldOrientation
+        reveal()
+    }
+    private val hideUnlock = Runnable { unlock.visibility = View.GONE }
+
+    private fun showUnlock() {
+        unlock.visibility = View.VISIBLE
+        app.main.removeCallbacks(hideUnlock)
+        app.main.postDelayed(hideUnlock, 3000)
+    }
+    private var oldOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    private val service = android.content.Intent(app, PlaybackService::class.java)
+    private val orange = 0xffff9500.toInt()
+    private val title get() = item.displayTitle(app.enabled("mediaTitleNormalization"))
+    val preferenceKey by lazy { historyItem.playbackKey() }
 
     fun minimize() {
         if (minimized) return
@@ -76,7 +114,7 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
                     .apply { setColorFilter(android.graphics.Color.GREEN) }
             )
             bar.addView(
-                label(item.title.clean() + "\n" + (party?.status ?: ""), 14, true).apply {
+                label(this@PlayerScreen.title + "\n" + (party?.status ?: ""), 14, true).apply {
                     maxLines = 2
                     setOnClickListener { expand() }
                 },
@@ -90,7 +128,7 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
 
     private val progress = SeekBar(app)
     private val time = app.label("", 13)
-    private val toggle = app.button("Ⅱ") { toggle() }
+    private val transport = PlayerButton(app, PlayerGlyph.PAUSE, "Pause") { toggle() }
     private val skip = app.pref("skipSeconds", "10").toLong()
     private val timeout = app.pref("controlsTimeout", "4").toLong() * 1000L
     private var hideAt = 0L
@@ -106,45 +144,52 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
 
     fun start() =
         with(app) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            frame.setBackgroundColor(android.graphics.Color.BLACK)
             frame.addView(video)
             frame.addView(controls)
-            controls.setBackgroundColor(0x50000000)
-            controls.pad(8, 6)
+            controls.background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xb8000000.toInt(), 0, 0, 0xd1000000.toInt())
+            )
+            controls.pad(12, 8)
             val top = row()
+            fun action(glyph: PlayerGlyph, name: String, block: () -> Unit) =
+                PlayerButton(app, glyph, name) { reveal(); block() }
+            top.addView(action(PlayerGlyph.CLOSE, "Close player") { dismissPlayer() }, dp(44), dp(44))
             top.addView(
-                button("×") { dismissPlayer() }.apply { contentDescription = "Close player" }
+                label(this@PlayerScreen.title, 15).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                },
+                LinearLayout.LayoutParams(0, WRAP, 1f)
             )
-            top.addView(
-                label(item.title.clean(), 15, true).apply { maxLines = 2 },
-                LinearLayout.LayoutParams(0, WRAP, 1f),
-            )
-            top.addView(
-                button("↻") {
-                    requestedOrientation =
-                        if (
-                            resources.configuration.orientation ==
-                                Configuration.ORIENTATION_PORTRAIT
-                        )
-                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                }
-            )
-            top.addView(
-                button("☷") { choose("Playlist", playlist.map { it.title }) { play(playlist[it]) } }
-            )
-            top.addView(icon(R.drawable.people, "Teleparty") { teleparty() })
+            top.addView(action(PlayerGlyph.ROTATE, "Rotate screen") {
+                requestedOrientation = if (landscape()) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }, dp(44), dp(44))
+            top.addView(icon(R.drawable.people, "Teleparty") { teleparty() }.apply {
+                setColorFilter(if (party?.active == true) android.graphics.Color.GREEN else android.graphics.Color.WHITE)
+            }, dp(44), dp(44))
+            top.addView(action(PlayerGlyph.MORE, "More playback options") { more() }, dp(44), dp(44))
             controls.addView(top)
-            val center = row().apply { gravity = Gravity.CENTER }
-            center.addView(button("−${skip}s") { seek(vlc.time - skip * 1000) })
-            center.addView(
-                toggle.apply {
-                    textSize = 30f
-                    minWidth = dp(84)
-                }
-            )
-            center.addView(button("+${skip}s") { seek(vlc.time + skip * 1000) })
-            controls.addView(center, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            val sides = row()
+            sides.addView(light, dp(32), dp(145))
+            sides.addView(Space(app), LinearLayout.LayoutParams(0, 1, 1f))
+            sides.addView(sound, dp(32), dp(145))
+            controls.addView(sides, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            val times = row()
+            time.setTextColor(orange)
+            times.addView(time, LinearLayout.LayoutParams(0, WRAP, 1f))
+            durationLabel.setOnClickListener {
+                put("showRemainingTime", (!enabled("showRemainingTime", false)).toString())
+                reveal()
+            }
+            durationLabel.pad(4, 6)
+            times.addView(durationLabel)
+            controls.addView(times)
+            progress.progressTintList = android.content.res.ColorStateList.valueOf(orange)
+            progress.thumbTintList = progress.progressTintList
+            progress.contentDescription = "Playback position"
             progress.max = 10000
             progress.setOnSeekBarChangeListener(
                 object : SeekBar.OnSeekBarChangeListener {
@@ -164,29 +209,52 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
             )
             controls.addView(progress)
             val lower = row()
-            lower.addView(time, LinearLayout.LayoutParams(0, WRAP, 1f))
-            lower.addView(
-                button("🔒") {
-                    locked = true
-                    controls.visibility = View.GONE
-                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
-                    toast("Tap to unlock")
+            fun slot(view: View) = lower.addView(view, LinearLayout.LayoutParams(0, dp(48), 1f))
+            slot(action(PlayerGlyph.LOCK, "Lock player") {
+                locked = true
+                controls.visibility = View.GONE
+                oldOrientation = requestedOrientation
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                showUnlock()
+            })
+            slot(action(PlayerGlyph.TRACKS, "Audio and subtitles") { tracks() })
+            fun adjacent(direction: Int): Item? {
+                val index = playlist.indexOfFirst { it.url == item.url }
+                return if (index < 0) null else playlist.getOrNull(index + direction)
+            }
+            fun jump(direction: Int) {
+                val next = adjacent(direction)
+                if (next != null) play(next) else seek(vlc.time + direction * skip * 1000)
+            }
+            slot(action(PlayerGlyph.PREVIOUS, if (adjacent(-1) != null) "Previous episode" else "Back $skip seconds") { jump(-1) })
+            slot(transport)
+            slot(action(PlayerGlyph.NEXT, if (adjacent(1) != null) "Next episode" else "Forward $skip seconds") { jump(1) })
+            val modes = MediaPlayer.ScaleType.values()
+            slot(action(PlayerGlyph.ASPECT, "Aspect ratio") {
+                selectAspect(modes[(vlc.videoScale.ordinal + 1) % modes.size])
+            }.apply {
+                setOnLongClickListener {
+                    panel("Aspect ratio", modes.map { aspectName(it) }, vlc.videoScale.ordinal) { selectAspect(modes[it]) }
+                    true
                 }
-            )
-            lower.addView(button("CC") { tracks() })
-            lower.addView(
-                button("▣") {
-                    val modes = MediaPlayer.ScaleType.values()
-                    choose(
-                        "Aspect ratio",
-                        modes.map { it.name.removePrefix("SURFACE_").replace('_', ' ') },
-                    ) {
-                        vlc.videoScale = modes[it]
-                    }
-                }
-            )
-            lower.addView(button("•••") { more() })
+            })
+            slot(action(PlayerGlyph.LIST, "Playlist") {
+                val entries = playlist.takeIf { list -> list.any { it.url == item.url } } ?: listOf(item)
+                panel("Playlist", entries.map { it.displayTitle(enabled("mediaTitleNormalization")) },
+                    entries.indexOfFirst { it.url == item.url }) { if (entries[it].url != item.url) play(entries[it]) }
+            })
             controls.addView(lower)
+            unlock.visibility = View.GONE
+            unlock.background = round(0x88000000.toInt(), 22)
+            frame.addView(unlock, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.START).apply {
+                leftMargin = dp(14)
+                topMargin = dp(10)
+            })
+            frame.addView(spinner, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
+            hud.background = round(0xb0000000.toInt(), 24)
+            hud.pad(16, 9)
+            hud.visibility = View.GONE
+            frame.addView(hud, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
             setContentView(frame)
             gestures(frame)
             reveal()
@@ -194,7 +262,23 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
             vlc.setEventListener { e ->
                 if (player !== this@PlayerScreen) return@setEventListener
                 when (e.type) {
+                    MediaPlayer.Event.Paused -> {
+                        stopService(service)
+                        spinner.visibility = View.GONE
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
                     MediaPlayer.Event.Playing -> {
+                        spinner.visibility = View.GONE
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        if (stopped && !isInPictureInPictureMode && !enabled("backgroundPlay")) {
+                            vlc.pause()
+                            return@setEventListener
+                        }
+                        if (enabled("backgroundPlay")) {
+                            runCatching { startForegroundService(service.putExtra("title", this@PlayerScreen.title)) }
+                                .onFailure { feedback("Background playback unavailable") }
+                        }
+                        restoreAspect()
                         if (!started) {
                             started = true
                             vlc.rate =
@@ -214,18 +298,20 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
                         target?.let { (t, p) -> align(t, p) }
                         party?.ready(true)
                     }
-                    MediaPlayer.Event.Buffering ->
-                        if (e.buffering < 100f) party?.ready(false) else party?.ready(true)
+                    MediaPlayer.Event.Buffering -> {
+                        spinner.isVisible = e.buffering < 100f
+                        party?.ready(e.buffering >= 100f)
+                    }
                     MediaPlayer.Event.EncounteredError -> {
                         toast("VLC could not play this video")
                         closePlayer()
                     }
                     MediaPlayer.Event.EndReached -> {
                         finished = true
-                        val next = playlist.indexOf(item) + 1
+                        val next = playlist.indexOfFirst { it.url == item.url } + 1
                         main.post {
                             if (player === this@PlayerScreen) {
-                                if (next in 1 until playlist.size && enabled("autoplayNext"))
+                                if (!endTimer && (sleepDeadline == 0L || clock < sleepDeadline) && next in 1 until playlist.size && enabled("autoplayNext"))
                                     play(playlist[next])
                                 else closePlayer()
                             }
@@ -236,13 +322,27 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
             val local =
                 items("files").find { pref("source:" + it.url) == item.url && it.file.exists() }
             val media = Media(lib, (local?.url ?: item.url).toUri())
+            if (equalizer > 0) vlc.setEqualizer(MediaPlayer.Equalizer.createFromPreset(equalizer - 1))
             vlc.media = media
             media.release()
             vlc.play()
             update()
         }
 
+    fun pictureMode(pip: Boolean) {
+        if (pip) {
+            closePanel()
+            unlock.visibility = View.GONE
+            controls.visibility = View.GONE
+            hud.visibility = View.GONE
+        } else {
+            restoreAspect()
+            if (locked) showUnlock() else reveal()
+        }
+    }
+
     private fun reveal() {
+        if (!locked) unlock.visibility = View.GONE
         hideAt = clock + timeout
         if (!locked && !app.isInPictureInPictureMode) controls.visibility = View.VISIBLE
     }
@@ -257,23 +357,22 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
                     override fun onDown(e: MotionEvent): Boolean {
                         initialVolume = vlc.volume
                         initialLight =
-                            app.window.attributes.screenBrightness.takeIf { it >= 0 } ?: 0.5f
+                            brightness()
                         return true
                     }
 
                     override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                        if (locked)
-                            app.choose("Playback locked", listOf("Unlock")) {
-                                locked = false
-                                reveal()
-                            }
+                        if (locked) showUnlock()
                         else if (controls.isVisible) controls.visibility = View.GONE else reveal()
                         return true
                     }
 
                     override fun onDoubleTap(e: MotionEvent): Boolean {
-                        if (!locked)
-                            seek(vlc.time + skip * (if (e.x < frame.width / 2) -1000 else 1000))
+                        if (!locked) {
+                            val delta = if (e.x < frame.width / 2) -skip else skip
+                            seek(vlc.time + delta * 1000)
+                            feedback(if (delta < 0) "$delta s" else "+$delta s")
+                        }
                         return true
                     }
 
@@ -283,7 +382,7 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
                         dx: Float,
                         dy: Float,
                     ): Boolean {
-                        if (a == null || locked || abs(dy) < abs(dx)) return false
+                        if (a == null || b.pointerCount > 1 || locked || abs(dy) < abs(dx)) return false
                         val delta = (a.y - b.y) / (frame.height * 0.55f)
                         if (a.x < frame.width / 2)
                             app.window.attributes =
@@ -291,11 +390,16 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
                                     screenBrightness = (initialLight + delta).coerceIn(.01f, 1f)
                                 }
                         else vlc.setVolume((initialVolume + delta * 200).toInt().coerceIn(0, 200))
+                        light.level = brightness()
+                        sound.level = vlc.volume / 100f
+                        feedback(if (a.x < frame.width / 2)
+                            "Brightness ${(app.window.attributes.screenBrightness * 100).toInt()}%"
+                            else "Volume ${vlc.volume}%")
                         return true
                     }
                 },
             )
-        frame.setOnClickListener { if (!locked) toggle() }
+        frame.setOnClickListener { if (!locked) toggle(showFeedback = true) }
         frame.setOnTouchListener { view, e ->
             if (!locked && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && e.pointerCount == 2)
                 view.performClick()
@@ -313,11 +417,12 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
         if (p && !vlc.isPlaying) vlc.play() else if (!p && vlc.isPlaying) vlc.pause()
     }
 
-    private fun toggle() {
+    private fun toggle(showFeedback: Boolean = false) {
         reveal()
-        val p = vlc.isPlaying
-        if (p) vlc.pause() else vlc.play()
-        app.party?.control(if (p) "pause" else "play", vlc.time)
+        val pause = vlc.isPlaying
+        if (pause) vlc.pause() else vlc.play()
+        if (showFeedback) feedback(if (pause) "Paused" else "Playing")
+        app.party?.control(if (pause) "pause" else "play", vlc.time)
     }
 
     private fun seek(value: Long) {
@@ -334,16 +439,26 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
 
     private fun update() {
         if (app.player !== this) return
+        light.level = brightness()
+        sound.level = vlc.volume / 100f
         val duration = vlc.length
         val t = vlc.time
         if (!dragging) {
-            if (timeout > 0 && clock > hideAt && vlc.isPlaying) controls.visibility = View.GONE
-            toggle.text = if (vlc.isPlaying) "Ⅱ" else "▶"
-            miniToggle?.text = toggle.text
+            if (popup == null && timeout > 0 && clock > hideAt && vlc.isPlaying) controls.visibility = View.GONE
+            val playing = vlc.isPlaying
+            transport.symbol = if (playing) PlayerGlyph.PAUSE else PlayerGlyph.PLAY
+            transport.contentDescription = if (playing) "Pause" else "Play"
+            miniToggle?.text = if (playing) "Ⅱ" else "▶"
+            progress.isEnabled = duration > 0 && vlc.isSeekable
             progress.progress = if (duration > 0) (t * 10000 / duration).toInt() else 0
-            time.text =
-                if (app.enabled("showRemainingTime", false)) "−" + format(duration - t)
-                else format(t) + " / " + format(duration)
+            time.text = format(t)
+            durationLabel.text = if (app.enabled("showRemainingTime", false))
+                "-" + format(duration - t) else format(duration)
+        }
+        if (app.sleepDeadline > 0 && clock >= app.sleepDeadline) {
+            app.sleepDeadline = 0
+            if (vlc.isPlaying) toggle()
+            feedback("Sleep timer ended")
         }
         if (clock - lastSave > 5000) {
             save()
@@ -355,6 +470,7 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
     fun save() {
         if (started && app.enabled("saveWatchHistory")) {
             val complete = finished || (vlc.length > 0 && vlc.time >= vlc.length * 0.97)
+            if (vlc.length > 0) app.put("duration:" + historyItem.url, vlc.length.toString())
             if (complete)
                 app.store("history", app.items("history").filterNot { it.url == historyItem.url })
             if (vlc.time >= 0 || finished)
@@ -363,6 +479,11 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
     }
 
     fun release() {
+        closePanel()
+        app.stopService(service)
+        app.main.removeCallbacks(hideHud)
+        app.main.removeCallbacks(hideUnlock)
+        app.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         save()
         vlc.setEventListener(null)
         vlc.stop()
@@ -371,62 +492,83 @@ class PlayerScreen(val app: FLUXApp, val item: Item) {
         lib.release()
     }
 
-    private fun more() =
-        with(app) {
-            choose(
-                "Playback",
-                listOf(
-                    "Speed",
-                    "Picture in Picture",
-                    "Audio delay",
-                    "Subtitle delay",
-                    "Next episode",
-                    "Previous episode",
-                    "Equalizer",
-                ),
-            ) { i ->
-                when (i) {
-                    0 ->
-                        if (party == null)
-                            choose("Speed", speeds) { vlc.rate = speeds[it].toFloat() }
-                        else toast("Teleparty plays at 1×")
-                    1 ->
-                        runCatching {
-                                val rect = android.graphics.Rect()
-                                video.getGlobalVisibleRect(rect)
-                                val params =
-                                    PictureInPictureParams.Builder()
-                                        .setSourceRectHint(rect)
-                                        .setAspectRatio(android.util.Rational(16, 9))
-                                check(enterPictureInPictureMode(params.build()))
-                            }
-                            .onFailure { toast("Picture in Picture unavailable") }
-                    2,
-                    3 ->
-                        input(
-                            "Delay (ms)",
-                            ((if (i == 2) vlc.audioDelay else vlc.spuDelay) / 1000).toString(),
-                        ) {
-                            val delay = (it.toLongOrNull() ?: 0).coerceIn(-60000, 60000) * 1000
-                            if (i == 2) vlc.setAudioDelay(delay) else vlc.setSpuDelay(delay)
-                        }
-                    6 -> {
-                        val presets =
-                            List(MediaPlayer.Equalizer.getPresetCount()) {
-                                MediaPlayer.Equalizer.getPresetName(it)
-                            }
-                        choose("Equalizer", listOf("Off") + presets) {
-                            vlc.setEqualizer(
-                                if (it == 0) null
-                                else MediaPlayer.Equalizer.createFromPreset(it - 1)
-                            )
-                        }
+    private fun feedback(message: String) {
+        hud.text = message
+        hud.visibility = View.VISIBLE
+        app.main.removeCallbacks(hideHud)
+        app.main.postDelayed(hideHud, 1000)
+    }
+
+    private fun landscape() = app.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    private fun aspectKey() = preferenceKey + if (landscape()) ":landscape" else ":portrait"
+    private fun aspectName(mode: MediaPlayer.ScaleType) = mode.name.removePrefix("SURFACE_").replace('_', ' ')
+
+    private fun selectAspect(mode: MediaPlayer.ScaleType) {
+        vlc.videoScale = mode
+        app.put(aspectKey(), mode.name)
+        feedback(aspectName(mode))
+    }
+
+    fun restoreAspect() {
+        val modes = MediaPlayer.ScaleType.values()
+        vlc.videoScale = modes.firstOrNull { it.name == app.pref(aspectKey()) } ?: modes.first()
+    }
+
+    fun closePanel(): Boolean {
+        val active = popup ?: return false
+        active.dismiss()
+        return true
+    }
+
+    fun panel(name: String, rows: List<String>, selected: Int = -1, action: (Int) -> Unit) {
+        closePanel()
+        popup = app.playerPanel(name, rows, selected, action).apply {
+            setOnDismissListener {
+                popup = null
+                reveal()
+            }
+        }
+    }
+
+    private fun more() {
+        val minutes = listOf(10, 15, 30, 45)
+        val timer = when {
+            endTimer -> "End of Track"
+            app.sleepDeadline > clock -> format(app.sleepDeadline - clock)
+            else -> "Off"
+        }
+        val presets = listOf("Off") + List(MediaPlayer.Equalizer.getPresetCount()) {
+            MediaPlayer.Equalizer.getPresetName(it)
+        }
+        panel("Playback", listOf("Playback Speed    ${vlc.rate}×", "Equalizer    ${presets[equalizer]}",
+            "Sleep Timer    $timer", "Picture in Picture", "Audio delay", "Subtitle delay")) { i ->
+            when (i) {
+                0 -> if (app.party?.active == true) feedback("Teleparty plays at 1×")
+                    else panel("Playback Speed", speeds.map { it + "×" }, speeds.indexOfFirst { it.toFloat() == vlc.rate }) {
+                        vlc.rate = speeds[it].toFloat()
                     }
-                    else ->
-                        playlist.getOrNull(playlist.indexOf(item) + (if (i == 4) 1 else -1))?.let {
-                            play(it)
-                        }
+                1 -> panel("Equalizer", presets, equalizer) {
+                    vlc.setEqualizer(if (it == 0) null else MediaPlayer.Equalizer.createFromPreset(it - 1))
+                    equalizer = it
+                }
+                2 -> panel("Sleep Timer", listOf("Off") + minutes.map { "$it minutes" } + "End of Track",
+                    if (endTimer) minutes.size + 1 else if (app.sleepDeadline == 0L) 0 else -1) {
+                    endTimer = it == minutes.size + 1
+                    app.sleepDeadline = minutes.getOrNull(it - 1)?.let { m -> clock + m * 60000L } ?: 0L
+                    feedback(if (it == 0) "Timer off" else if (endTimer) "End of Track" else "${minutes[it - 1]} minutes")
+                }
+                3 -> runCatching {
+                    val rect = android.graphics.Rect()
+                    video.getGlobalVisibleRect(rect)
+                    val params = PictureInPictureParams.Builder().setSourceRectHint(rect)
+                        .setAspectRatio(android.util.Rational(16, 9)).build()
+                    check(app.enterPictureInPictureMode(params))
+                }.onFailure { feedback("Picture in Picture unavailable") }
+                else -> app.input("Delay (ms)", ((if (i == 4) vlc.audioDelay else vlc.spuDelay) / 1000).toString()) {
+                    val delay = (it.toLongOrNull() ?: 0).coerceIn(-60000, 60000) * 1000
+                    if (i == 4) vlc.setAudioDelay(delay) else vlc.setSpuDelay(delay)
                 }
             }
         }
+    }
 }

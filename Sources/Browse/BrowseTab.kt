@@ -27,7 +27,7 @@ fun FLUXApp.browse() {
     if (enabled("showTopPicks")) {
         section("Top Picks")
         val list = picks()
-        grid(if (allPicks) list else list.take(6))
+        grid(if (allPicks) list else list.take(6), personal = true)
         if (list.size > 6)
             body.addView(
                 button(if (allPicks) "Show Less ⌃" else "Show More ⌄") {
@@ -115,7 +115,7 @@ fun FLUXApp.results(title: String, parent: Item? = null, load: () -> List<Item>)
     }
 }
 
-fun FLUXApp.grid(data: List<Item>, horizontal: Boolean = false) {
+fun FLUXApp.grid(data: List<Item>, horizontal: Boolean = false, personal: Boolean = horizontal) {
     val container = body
     val width = (resources.displayMetrics.widthPixels - dp(24)) / 3
     val strip = row()
@@ -128,15 +128,30 @@ fun FLUXApp.grid(data: List<Item>, horizontal: Boolean = false) {
                 container.addView(line)
             }
             val card = column()
-            val frame = FrameLayout(this).apply { setBackgroundColor(panel) }
+            val frame = FrameLayout(this).apply {
+                background = round(panel, 12)
+                clipToOutline = true
+            }
             frame.addView(fallback(item))
             val art = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
             frame.addView(art)
             poster(item, art)
-            card.addView(frame, LinearLayout.LayoutParams(MATCH, width * 3 / 2))
+            if (horizontal) {
+                val position = pref("pos:" + item.url).toLongOrNull() ?: 0L
+                val length = pref("duration:" + item.url).toLongOrNull() ?: 0L
+                if (position > 0 && length > 0) {
+                    val strip = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                    strip.max = 1000
+                    strip.progress = (position * 1000 / length).toInt()
+                    strip.progressTintList = android.content.res.ColorStateList.valueOf(blue)
+                    frame.addView(strip, FrameLayout.LayoutParams(MATCH, dp(6), Gravity.BOTTOM))
+                }
+            }
+            card.addView(frame, LinearLayout.LayoutParams(MATCH, (width - dp(8)) * 3 / 2))
             card.addView(
-                label(item.title.clean(), 12, true).apply {
-                    maxLines = if (horizontal) 1 else 2
+                label(if (personal) item.displayTitle(enabled("mediaTitleNormalization")) else item.title.clean(), 13, true).apply {
+                    maxLines = 2
+                    minLines = 2
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     pad(0, 6)
                 }

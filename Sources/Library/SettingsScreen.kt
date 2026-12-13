@@ -19,6 +19,8 @@ fun FLUXApp.settings() {
     fun toggle(title: String, key: String, default: Boolean = true) {
         val view = Switch(this)
         view.text = title
+        view.textSize = 16f
+        view.setTextColor(android.graphics.Color.WHITE)
         view.isChecked = enabled(key, default)
         view.setOnCheckedChangeListener { _, v -> put(key, v.toString()) }
         view.background = round(panel)
@@ -71,7 +73,7 @@ fun FLUXApp.settings() {
         val iconId =
             when (title) {
                 "Playback" -> R.drawable.play
-                "Subtitles" -> R.drawable.captions
+                "Subtitle & Audio" -> R.drawable.captions
                 "Browse" -> R.drawable.browse
                 "Media Servers" -> R.drawable.server
                 "Downloads & Storage" -> R.drawable.storage
@@ -107,9 +109,10 @@ fun FLUXApp.settings() {
     }
     groupHeading("Watching")
     group("Playback") {
+        toggle("Background Play", "backgroundPlay")
         toggle("Resume where I left off", "resumePlayback")
         toggle("Autoplay next episode", "autoplayNext")
-        toggle("Prefer English audio", "preferEnglishAudio")
+        section("Controls")
         toggle("Show time remaining", "showRemainingTime", false)
         select("Default speed", "defaultSpeed", "1", speeds)
         select("Skip seconds", "skipSeconds", "10", listOf("5", "10", "15", "30"))
@@ -120,13 +123,25 @@ fun FLUXApp.settings() {
             listOf("2", "4", "6", "10", "0"),
         )
     }
-    group("Subtitles", pref("subtitleLanguage", "en").uppercase()) {
+    val titleSwitch = Switch(this).apply {
+        text = "Media Title Normalization"
+        textSize = 16f
+        setTextColor(android.graphics.Color.WHITE)
+        isChecked = enabled("mediaTitleNormalization")
+        setOnCheckedChangeListener { _, checked -> put("mediaTitleNormalization", checked.toString()) }
+    }
+    titleSwitch.pad(16, 16)
+    groupBox.addView(titleSwitch, MATCH, WRAP)
+    group("Subtitle & Audio", pref("subtitleLanguage", "en").uppercase()) {
+        section("Embedded tracks")
         toggle("Prefer English subtitles", "preferDialogue")
+        toggle("Prefer English audio", "preferEnglishAudio")
         section("OpenSubtitles")
         edit("Language code", "subtitleLanguage")
         edit("Application API key", "subtitleAPIKey", true)
     }
     group("Browse") {
+        section("Home screen")
         toggle("Continue Watching", "showContinueWatching")
         toggle("Top Picks", "showTopPicks")
         toggle("Find missing posters online", "posterLookup")

@@ -1,8 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="FLUX"
         android:dataExtractionRules="@xml/backup_rules" android:allowBackup="false" android:usesCleartextTraffic="true" android:icon="@mipmap/icon">
+        <service android:name=".PlaybackService" android:exported="false"
+            android:foregroundServiceType="mediaPlayback" android:stopWithTask="true"/>
         <provider android:name="androidx.core.content.FileProvider" android:authorities="app.flux.files" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/share_paths"/>
         </provider>

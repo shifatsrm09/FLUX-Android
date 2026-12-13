@@ -1,20 +1,20 @@
 package app.flux
 
-private val episode =
+internal val episode =
     Regex(
-        """(?i)(?<![\p{L}\d])(?:(?:s(?:eason)?[ ._-]*(\d{1,2})[ ._-]*)?e(?:p(?:isode)?)?[ ._-]*(\d{1,3})|(\d{1,2})x(\d{1,3}))(?!\d)"""
+        """(?i)(?<![\p{L}\d])(?:(?:s(?:eason)?[ ._:-]*(\d{1,2})[ ._:-]*)?e(?:p(?:isode)?)?[ ._:-]*(\d{1,3})|(\d{1,2})x(\d{1,3}))(?!\d)"""
     )
 
 private class Episode(val item: Item) {
-    private val match = episode.find(item.title)
+    private val match = episode.find(item.title.decodedTitle())
 
     private fun number(i: Int) = match?.groupValues?.get(i)?.toIntOrNull()
 
-    val season = Regex("""\d+""").find(item.detail)?.value?.toIntOrNull() ?: number(1) ?: number(3)
+    val season = number(1) ?: number(3) ?: Regex("""(?i)^(?:season|s)[ ._:-]*(\d+)""").find(item.detail)?.groupValues?.get(1)?.toIntOrNull()
     val index = number(2) ?: number(4)
     val series =
         match
-            ?.let { item.title.take(it.range.first).lowercase().filter(Char::isLetterOrDigit) }
+            ?.let { item.title.decodedTitle().take(it.range.first).lowercase().filter(Char::isLetterOrDigit) }
             .orEmpty()
 }
 

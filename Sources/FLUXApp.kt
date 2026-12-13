@@ -40,6 +40,7 @@ class FLUXApp : Activity() {
     @Volatile var collecting: Item? = null
     val stack = mutableListOf<() -> Unit>()
     lateinit var body: LinearLayout
+    var sleepDeadline = 0L
     var player: PlayerScreen? = null
     var party: TelepartySession? = null
     var playlist = listOf<Item>()
@@ -103,7 +104,7 @@ class FLUXApp : Activity() {
         listOf("Browse", "Bookmarks", "Library", "Settings").forEachIndexed { i, name ->
             val cell = column().apply { gravity = Gravity.CENTER }
             val color = if (tab == i) blue else Color.WHITE
-            if (tab == i) cell.background = round(Color.BLACK, 32)
+            if (tab == i) cell.background = round(Color.rgb(49, 49, 53), 30)
             cell.addView(
                 ImageView(this).apply {
                     setImageResource(
@@ -149,6 +150,7 @@ class FLUXApp : Activity() {
 
     override fun onBackPressed() {
         when {
+            player?.closePanel() == true -> Unit
             player?.minimized == false -> dismissPlayer()
             stack.isNotEmpty() -> {
                 stack.removeAt(stack.lastIndex)
@@ -164,18 +166,27 @@ class FLUXApp : Activity() {
 
     override fun onConfigurationChanged(config: Configuration) {
         super.onConfigurationChanged(config)
-        if (player?.minimized != false) render()
+        if (player?.minimized != false) render() else player?.restoreAspect()
     }
 
     override fun onPictureInPictureModeChanged(pip: Boolean, config: Configuration) {
         super.onPictureInPictureModeChanged(pip, config)
-        player?.controls?.visibility = if (pip) View.GONE else View.VISIBLE
+        player?.pictureMode(pip)
+    }
+
+    var stopped = false
+        private set
+
+    override fun onStart() {
+        super.onStart()
+        stopped = false
     }
 
     override fun onStop() {
+        stopped = true
         player?.let {
             it.save()
-            if (!isInPictureInPictureMode && it.vlc.isPlaying) it.vlc.pause()
+            if (!isInPictureInPictureMode && !enabled("backgroundPlay") && it.vlc.isPlaying) it.vlc.pause()
         }
         super.onStop()
     }
@@ -245,7 +256,7 @@ class FLUXApp : Activity() {
         val bar = row()
         if (stack.isNotEmpty()) bar.addView(button("‹") { onBackPressed() })
         bar.addView(
-            label(title, if (stack.isEmpty()) 22 else 17, true).apply {
+            label(title, if (stack.isEmpty()) 30 else 17, true).apply {
                 pad(4, 10)
                 maxLines = 2
             },

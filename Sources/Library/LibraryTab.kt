@@ -23,7 +23,7 @@ fun FLUXApp.remember(key: String, item: Item) {
 fun FLUXApp.collection(title: String, key: String) {
     heading(
         title,
-        button("⌕") {
+        icon(R.drawable.search, "Search $title") {
             input("Search $title") { q ->
                 push {
                     heading(q)
@@ -34,7 +34,7 @@ fun FLUXApp.collection(title: String, key: String) {
     )
     val list = items(key)
     if (list.isEmpty()) section(if (key == "marks") "No bookmarks yet" else "No watch history")
-    grid(list)
+    grid(list, personal = true)
 }
 
 fun FLUXApp.actions(item: Item) {
