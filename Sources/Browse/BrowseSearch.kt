@@ -14,10 +14,11 @@ fun FLUXApp.showSearch(header: LinearLayout, content: LinearLayout) {
         render()
         return
     }
+    if (connections.offline) return
     val field =
         EditText(this).apply {
             setSingleLine()
-            hint = "Search"
+            hint = "Search movies and shows"
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = round(panel, 12)
             pad(12, 8)
@@ -45,7 +46,7 @@ fun FLUXApp.showSearch(header: LinearLayout, content: LinearLayout) {
         matches.removeAllViews()
         if (q.isBlank()) return
         matches.addView(ProgressBar(this))
-        matches.addView(label("Searching " + servers[server], 14, false, Color.LTGRAY))
+        matches.addView(label("Searching " + servers[effectiveServer()], 14, false, Color.LTGRAY))
         main.postDelayed(
             {
                 if (screen == generation && serial == id)
@@ -56,11 +57,11 @@ fun FLUXApp.showSearch(header: LinearLayout, content: LinearLayout) {
                         try {
                             result.fold(
                                 { list ->
-                                    if (list.isEmpty()) section("No results")
+                                    if (list.isEmpty()) section("No matching titles")
                                     val folders = list.filter { it.kind != "video" }
                                     val videos = list.filter { it.kind == "video" }
                                     if (folders.isNotEmpty()) {
-                                        section("Folders")
+                                        section("Folders & Series")
                                         grid(folders)
                                     }
                                     if (videos.isNotEmpty()) {
@@ -78,24 +79,27 @@ fun FLUXApp.showSearch(header: LinearLayout, content: LinearLayout) {
                         }
                     }
             },
-            350,
+            if (q.length < 4) 550L else 300L,
         )
     }
-    servers.forEachIndexed { index, title ->
+    val availableServers = connections.available.ifEmpty { servers.indices.toList() }
+    availableServers.forEach { index ->
+        val title = servers[index]
         val b =
             button(title) {
                 put("server", index.toString())
-                for (i in servers.indices) (picker.getChildAt(i) as TextView).setTextColor(
-                    if (i == server) blue else Color.WHITE
-                )
-                field.hint = "Search " + servers[server]
+                for (i in 0 until picker.childCount) {
+                    val child = picker.getChildAt(i) as TextView
+                    child.setTextColor(if (availableServers[i] == effectiveServer()) blue else Color.WHITE)
+                }
+                field.hint = "Search " + servers[effectiveServer()]
                 if (field.text.isBlank()) {
                     render()
                     openSearch?.invoke()
                 } else update()
             }
         b.textSize = 14f
-        if (index == server) b.setTextColor(blue)
+        if (index == effectiveServer()) b.setTextColor(blue)
         picker.addView(b, LinearLayout.LayoutParams(0, WRAP, 1f))
     }
     field.doAfterTextChanged { update() }

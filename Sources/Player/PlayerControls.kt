@@ -36,6 +36,13 @@ class PlayerButton(context: Context, glyph: PlayerGlyph, name: String, action: (
             invalidate()
         }
 
+    var tint: Int = Color.WHITE
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
     init {
         contentDescription = name
         setOnClickListener { action() }
@@ -51,7 +58,8 @@ class PlayerButton(context: Context, glyph: PlayerGlyph, name: String, action: (
         val unit = resources.displayMetrics.density.coerceAtMost(width / 42f)
         canvas.translate(width / 2f, height / 2f)
         canvas.scale(unit, unit)
-        ink.alpha = if (isPressed) 130 else 255
+        ink.color = tint
+        ink.alpha = if (isPressed) 130 else if (!isEnabled) 90 else 255
         ink.style = Paint.Style.STROKE
         ink.strokeWidth = 1.8f
         if (symbol == PlayerGlyph.PLAY || symbol == PlayerGlyph.PAUSE)

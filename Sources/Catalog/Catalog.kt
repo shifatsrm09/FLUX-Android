@@ -19,15 +19,46 @@ fun String.clean() =
         .substringBefore(" 720p")
         .trim()
 
+data class EpisodeRef(
+    val title: String,
+    val url: String,
+    val season: String = "",
+) {
+    fun save() = json("title" to title, "url" to url, "season" to season)
+
+    constructor(
+        row: JSONObject
+    ) : this(
+        row.getString("title"),
+        row.getString("url"),
+        row.optString("season"),
+    )
+}
+
 data class Item(
     val title: String,
     val url: String,
     val kind: String = "video",
     val poster: String = "",
     val detail: String = "",
+    val posterTitle: String = "",
+    val episodes: List<EpisodeRef> = emptyList(),
+    val artworkSource: String = "",
 ) {
-    fun save() =
-        json("title" to title, "url" to url, "kind" to kind, "poster" to poster, "detail" to detail)
+    fun save(): JSONObject {
+        val obj =
+            json(
+                "title" to title,
+                "url" to url,
+                "kind" to kind,
+                "poster" to poster,
+                "detail" to detail,
+            )
+        if (posterTitle.isNotEmpty()) obj.put("posterTitle", posterTitle)
+        if (artworkSource.isNotEmpty()) obj.put("artworkSource", artworkSource)
+        if (episodes.isNotEmpty()) obj.put("episodes", JSONArray(episodes.map { it.save() }))
+        return obj
+    }
 
     constructor(
         row: JSONObject
@@ -37,34 +68,57 @@ data class Item(
         row.optString("kind", "video"),
         row.optString("poster"),
         row.optString("detail"),
+        row.optString("posterTitle"),
+        row.optJSONArray("episodes")?.rows()?.map(::EpisodeRef).orEmpty(),
+        row.optString("artworkSource"),
     )
 }
 
 val servers = listOf("Dhaka Flix", "ICC FTP", "Circle FTP")
 
+fun webUrlOrNull(address: String): String? {
+    val trimmed = address.trim()
+    if (trimmed.isEmpty()) return null
+    val uri = runCatching { trimmed.toUri() }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    if (uri.host.isNullOrEmpty() || uri.userInfo != null) return null
+    return trimmed
+}
+
 fun FLUXApp.asset(name: String) = assets.open("$name.json").bufferedReader().use { it.readText() }
 
-fun FLUXApp.categories() =
-    JSONArray(asset(listOf("media_library", "icc_library", "circle_library")[server])).rows().map {
+fun FLUXApp.categories(): List<Item> {
+    if (effectiveServer() != 0) return emptyList()
+    return JSONArray(asset("media_library")).rows().map {
         Item(
             it.getString("name"),
             it.getString("url"),
-            listOf("directory", "icc", "category")[server],
+            "directory",
             detail = it.optString("group"),
         )
     }
+}
 
-fun String.circle() = replace("://index.circleftp.net/", "://15.1.4.2/")
+fun FLUXApp.serverConnectionUrl(index: Int): String? =
+    when (index) {
+        0 -> runCatching { JSONArray(asset("media_library")).getJSONObject(0).getString("url") }.getOrNull()
+        1 -> "http://10.16.100.244/login.php"
+        2 -> "http://new.circleftp.net:5000/api/posts?categoryExact=6"
+        else -> null
+    }
 
-fun FLUXApp.picks() =
+fun String.circle() = replace("://index.circleftp.net/", "://15.1.4.2/", ignoreCase = true)
+
+fun FLUXApp.picks(forServer: Int = effectiveServer()) =
     JSONArray(asset("topPicks")).rows().mapNotNull {
-        val field = listOf("url", "altUrl", "circleUrl")[server]
+        val field = listOf("url", "altUrl", "circleUrl")[forServer]
         if (it.isNull(field)) null
         else
             Item(
                 it.getString("title"),
                 it.getString(field).circle(),
-                if (server == 1) "icc" else "video",
+                if (forServer == 1) "icc" else "video",
                 it.optString("posterUrl"),
             )
     }

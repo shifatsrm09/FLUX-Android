@@ -30,8 +30,11 @@ fun Item.h5ai(pattern: String? = null): List<Item> {
     }
 }
 
-fun FLUXApp.listing(item: Item): List<Item> =
-    with(item) {
+fun FLUXApp.listing(item: Item): List<Item> {
+    if (item.url.startsWith("flux-package://")) {
+        return mediaPackageListing(item.url) ?: error("Package folder not found")
+    }
+    return with(item) {
         val token = pref("iccSession")
         val target =
             if (kind == "icc" && token.isNotBlank() && URL(url).host == "10.16.100.244")
@@ -75,6 +78,7 @@ fun FLUXApp.listing(item: Item): List<Item> =
                 "post" -> {
                     val post = obj()
                     fun link(s: String) = URL(URL(url), s).toString().circle().replace(" ", "%20")
+                    val postTitle = post.getString("title")
                     when (val content = post.get("content")) {
                         is JSONArray ->
                             content.rows().flatMap { season ->
@@ -88,10 +92,11 @@ fun FLUXApp.listing(item: Item): List<Item> =
                                             it.optString("title").ifBlank { src.fileName() },
                                             src,
                                             detail = season.optString("seasonName"),
+                                            posterTitle = postTitle,
                                         )
                                     }
                             }
-                        else -> listOf(Item(post.getString("title"), link(content.toString())))
+                        else -> listOf(Item(postTitle, link(content.toString())))
                     }
                 }
                 else -> emptyList()
@@ -102,11 +107,12 @@ fun FLUXApp.listing(item: Item): List<Item> =
                 it.title.lowercase().replace(Regex("[0-9]+")) { n -> n.value.padStart(9, '0') }
             }
     }
+}
 
 private val searches = Executors.newFixedThreadPool(4)
 
 fun FLUXApp.search(query: String, root: Item?): List<Item> {
-    val provider = server
+    val provider = effectiveServer()
     val key = query.filter(Char::isLetterOrDigit).lowercase()
     if (key.isEmpty()) return emptyList()
     val gap = "[- ._’'():&+–—,!?]*"

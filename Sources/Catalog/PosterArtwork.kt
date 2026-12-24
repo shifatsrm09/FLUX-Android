@@ -5,7 +5,7 @@ import android.view.Gravity
 import android.widget.*
 
 class PosterInfo(item: Item) {
-    private val raw = item.title.clean()
+    private val raw = item.posterTitle.ifBlank { item.title }.clean()
     val episode =
         Regex("""(?i)\b(?:s\d{1,2}\s*e\d{1,3}|(?:episode|ep|e)\s*\d{1,3})\b""")
             .find(raw)

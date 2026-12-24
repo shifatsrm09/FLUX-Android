@@ -1,11 +1,13 @@
 package app.flux
 
+import android.graphics.Color
 import android.text.format.Formatter
-import android.widget.Switch
+import android.view.View
+import android.widget.*
 import androidx.core.content.edit
 import androidx.core.view.isNotEmpty
 
-val speeds = listOf("0.5", "0.75", "1", "1.25", "1.5", "1.75", "2")
+val speeds = listOf("0.25", "0.5", "0.75", "1", "1.25", "1.5", "1.75", "2", "3", "4")
 
 fun FLUXApp.selectServer() {
     choose("Media Servers", servers) {
@@ -14,18 +16,90 @@ fun FLUXApp.selectServer() {
     }
 }
 
+fun FLUXApp.serverSettings() {
+    val bdixSwitch =
+        Switch(this).apply {
+            text = "Show BDIX warning"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            isChecked = enabled("showBDIXWarning", true)
+            setOnCheckedChangeListener { _, v ->
+                put("showBDIXWarning", v.toString())
+                if (!v) connections.warning = false
+            }
+            background = round(panel, 12)
+            pad(16, 16)
+        }
+    body.addView(bdixSwitch, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(6) })
+    body.addView(
+        label(
+                "Show a message at launch if none of the media servers can be reached.",
+                13,
+                false,
+                Color.GRAY,
+            )
+            .apply { pad(6, 4) }
+    )
+    section("Browse and search")
+    option("Active server", servers[server]) { selectServer() }
+    val iccVal = pref("iccSession", "")
+    option("ICC session", if (iccVal.isNotEmpty()) "••••" else "") {
+        input("ICC session", iccVal, true) {
+            put("iccSession", it)
+            render()
+        }
+    }
+    section("Connection status")
+    val diagnostics = column()
+    val screenToken = generation
+    fun rebuildDiagnostics() {
+        if (generation != screenToken || isDestroyed) return
+        diagnostics.removeAllViews()
+        val prev = body
+        body = diagnostics
+        try {
+            val testingAll = connections.testing.isNotEmpty()
+            option(if (testingAll) "Testing connections…" else "Test connections", "") {
+                if (!testingAll) connections.checkAll()
+            }
+            servers.forEachIndexed { index, name ->
+                val isTesting = index in connections.testing
+                val statusText =
+                    if (isTesting) "Testing…"
+                    else connections.results[index]?.label ?: "Test"
+                option(name, if (isTesting) "Testing…" else "$statusText   ↻") {
+                    if (!isTesting) connections.check(index)
+                }
+            }
+        } finally {
+            body = prev
+        }
+    }
+    connections.onChange = { rebuildDiagnostics() }
+    rebuildDiagnostics()
+    body.addView(diagnostics)
+    body.addView(
+        label("Server availability depends on your BDIX connection.", 13, false, Color.GRAY).apply {
+            pad(6, 10)
+        }
+    )
+}
+
 fun FLUXApp.settings() {
     heading("Settings")
-    fun toggle(title: String, key: String, default: Boolean = true) {
+    fun toggle(title: String, key: String, default: Boolean = true, onChanged: ((Boolean) -> Unit)? = null) {
         val view = Switch(this)
         view.text = title
         view.textSize = 16f
-        view.setTextColor(android.graphics.Color.WHITE)
+        view.setTextColor(Color.WHITE)
         view.isChecked = enabled(key, default)
-        view.setOnCheckedChangeListener { _, v -> put(key, v.toString()) }
-        view.background = round(panel)
+        view.setOnCheckedChangeListener { _, v ->
+            put(key, v.toString())
+            onChanged?.invoke(v)
+        }
+        view.background = round(panel, 12)
         with(this) { view.pad(16, 16) }
-        body.addView(view)
+        body.addView(view, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(2) })
     }
     fun select(title: String, key: String, d: String, values: List<String>) {
         option(title, pref(key, d)) {
@@ -47,7 +121,7 @@ fun FLUXApp.settings() {
     var groupBox = column()
     fun groupHeading(title: String) {
         body.addView(
-            label(title, 16, false, android.graphics.Color.LTGRAY).apply {
+            label(title, 16, false, Color.LTGRAY).apply {
                 setPadding(dp(18), dp(21), 0, dp(9))
             }
         )
@@ -58,7 +132,7 @@ fun FLUXApp.settings() {
             }
         body.addView(
             groupBox,
-            android.widget.LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            LinearLayout.LayoutParams(MATCH, WRAP).apply {
                 setMargins(dp(5), 0, dp(5), 0)
             },
         )
@@ -66,8 +140,8 @@ fun FLUXApp.settings() {
     fun group(title: String, value: String = "", screen: () -> Unit) {
         if (groupBox.isNotEmpty())
             groupBox.addView(
-                android.view.View(this).apply { setBackgroundColor(0x22ffffff) },
-                android.widget.LinearLayout.LayoutParams(MATCH, 1).apply { leftMargin = dp(52) },
+                View(this).apply { setBackgroundColor(0x22ffffff) },
+                LinearLayout.LayoutParams(MATCH, 1).apply { leftMargin = dp(52) },
             )
         val line = row().apply { pad(16, 20) }
         val iconId =
@@ -77,15 +151,16 @@ fun FLUXApp.settings() {
                 "Browse" -> R.drawable.browse
                 "Media Servers" -> R.drawable.server
                 "Downloads & Storage" -> R.drawable.storage
+                "Sync Devices" -> R.drawable.people
                 else -> R.drawable.history
             }
         if (title != "FLUX") {
             line.addView(
-                android.widget.ImageView(this).apply {
+                ImageView(this).apply {
                     setImageResource(iconId)
-                    setColorFilter(android.graphics.Color.LTGRAY)
+                    setColorFilter(Color.LTGRAY)
                 },
-                android.widget.LinearLayout.LayoutParams(dp(19), dp(19)).apply {
+                LinearLayout.LayoutParams(dp(19), dp(19)).apply {
                     rightMargin = dp(12)
                 },
             )
@@ -96,13 +171,13 @@ fun FLUXApp.settings() {
                 }
             }
         }
-        line.addView(label(title, 16), android.widget.LinearLayout.LayoutParams(0, WRAP, 1f))
+        line.addView(label(title, 16), LinearLayout.LayoutParams(0, WRAP, 1f))
         line.addView(
             label(
                 value + if (title != "FLUX") "  ›" else "",
                 15,
                 false,
-                android.graphics.Color.LTGRAY,
+                Color.LTGRAY,
             )
         )
         groupBox.addView(line)
@@ -113,6 +188,15 @@ fun FLUXApp.settings() {
         toggle("Resume where I left off", "resumePlayback")
         toggle("Autoplay next episode", "autoplayNext")
         section("Controls")
+        option(
+            "Lock Behavior",
+            if (enabled("lockRotationOnly", false)) "Only Rotation" else "Default",
+        ) {
+            choose("Lock Behavior", listOf("Default", "Only Rotation")) {
+                put("lockRotationOnly", (it == 1).toString())
+                render()
+            }
+        }
         toggle("Show time remaining", "showRemainingTime", false)
         select("Default speed", "defaultSpeed", "1", speeds)
         select("Skip seconds", "skipSeconds", "10", listOf("5", "10", "15", "30"))
@@ -123,13 +207,16 @@ fun FLUXApp.settings() {
             listOf("2", "4", "6", "10", "0"),
         )
     }
-    val titleSwitch = Switch(this).apply {
-        text = "Media Title Normalization"
-        textSize = 16f
-        setTextColor(android.graphics.Color.WHITE)
-        isChecked = enabled("mediaTitleNormalization")
-        setOnCheckedChangeListener { _, checked -> put("mediaTitleNormalization", checked.toString()) }
-    }
+    val titleSwitch =
+        Switch(this).apply {
+            text = "Media Title Normalization"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            isChecked = enabled("mediaTitleNormalization")
+            setOnCheckedChangeListener { _, checked ->
+                put("mediaTitleNormalization", checked.toString())
+            }
+        }
     titleSwitch.pad(16, 16)
     groupBox.addView(titleSwitch, MATCH, WRAP)
     group("Subtitle & Audio", pref("subtitleLanguage", "en").uppercase()) {
@@ -143,46 +230,52 @@ fun FLUXApp.settings() {
     group("Browse") {
         section("Home screen")
         toggle("Continue Watching", "showContinueWatching")
-        toggle("Top Picks", "showTopPicks")
+        toggle("Popular on FLUX", "showTopPicks")
         toggle("Find missing posters online", "posterLookup")
-        body.addView(label("FLUX sends cleaned titles to Cinemeta to find missing posters.", 14))
+        body.addView(
+            label(
+                    "FLUX sends cleaned titles to Cinemeta to find missing posters.",
+                    13,
+                    false,
+                    Color.GRAY,
+                )
+                .apply { pad(6, 6) }
+        )
     }
     groupHeading("Media")
-    group("Media Servers", servers[server]) {
-        option("Active server", servers[server]) { selectServer() }
-        edit("ICC session", "iccSession", true)
-        val diagnostics = column()
-        option("Test connections") {
-            diagnostics.removeAllViews()
-            listOf("media_library", "icc_library", "circle_library").forEachIndexed { index, name ->
-                val url =
-                    if (index == 1) "http://10.16.100.244/login.php"
-                    else org.json.JSONArray(asset(name)).getJSONObject(0).getString("url")
-                val result = label(servers[index] + "   Testing…").apply { pad(12, 8) }
-                diagnostics.addView(result)
-                async({
-                    val start = android.os.SystemClock.elapsedRealtime()
-                    runCatching {
-                            request(url, timeout = 4000)
-                            (android.os.SystemClock.elapsedRealtime() - start).toString() + " ms"
-                        }
-                        .getOrDefault("Unavailable")
-                }) {
-                    result.text = getString(R.string.server_result, servers[index], it)
-                }
+    group("Media Servers", servers[server]) { serverSettings() }
+    val files = items("files")
+    val totalBytes = files.sumOf { it.file.length() }
+    val cachedBytes = files.filter { it.detail == "Viewing cache" }.sumOf { it.file.length() }
+    group("Downloads & Storage", Formatter.formatFileSize(this, totalBytes)) {
+        section("On this device")
+        option("Library files", Formatter.formatFileSize(this, totalBytes - cachedBytes)) {
+            push {
+                heading("Library files")
+                managedFiles(items("files").filter { it.detail != "Viewing cache" })
             }
         }
-        body.addView(diagnostics)
-        body.addView(label("Server availability depends on your BDIX connection.", 14))
-    }
-    val files = items("files")
-    group("Downloads & Storage", Formatter.formatFileSize(this, files.sumOf { it.file.length() })) {
+        option("Viewing cache", Formatter.formatFileSize(this, cachedBytes)) {}
+        option("Total", Formatter.formatFileSize(this, totalBytes)) {
+            push {
+                heading("All stored files")
+                managedFiles(items("files"))
+            }
+        }
+        section("Downloads")
         toggle("Use cellular for new downloads", "cellularDownloads", false)
+        option("Downloads") { push { downloads() } }
+        section("Viewing cache")
         toggle("Cache videos while watching", "viewingCache", false)
         select("Cache limit (GB)", "cacheLimitGB", "10", listOf("1", "2", "5", "10", "20"))
-        option("Downloads") { push { downloads() } }
+        val limitBytes = (pref("cacheLimitGB", "10").toLongOrNull() ?: 10L) * 1073741824L
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.max = 1000
+        bar.progress = ((cachedBytes * 1000L) / limitBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 1000)
+        bar.progressTintList = android.content.res.ColorStateList.valueOf(blue)
+        body.addView(bar, LinearLayout.LayoutParams(MATCH, dp(8)).apply { setMargins(dp(4), dp(8), dp(4), dp(8)) })
         option("Clear viewing cache") {
-            choose("Clear cached videos?", listOf("Clear", "Cancel")) { i ->
+            choose("Remove cached videos and cancel cache transfers?", listOf("Clear", "Cancel")) { i ->
                 if (i == 0)
                     items("files")
                         .filter { it.detail == "Viewing cache" }
@@ -191,16 +284,22 @@ fun FLUXApp.settings() {
             }
         }
     }
+    group("Sync Devices", if (sync.link != null) "Linked" else "") { syncDevicesScreen() }
     group("Watch History") {
-        toggle("Save watch history", "saveWatchHistory")
+        toggle("Save watch history", "saveWatchHistory") { enabled ->
+            sync.historyPreferenceChanged(enabled)
+        }
         option("Watch History") { push { collection("Watch History", "history") } }
         option("Clear Watch History") {
             choose("Clear history and playback positions?", listOf("Clear", "Cancel")) { i ->
                 if (i == 0) {
+                    sync.clearHistory()
                     prefs.edit {
                         remove("history")
                         remove("link")
-                        prefs.all.keys.filter { it.startsWith("pos:") }.forEach { remove(it) }
+                        prefs.all.keys
+                            .filter { it.startsWith("pos:") || it.startsWith("duration:") }
+                            .forEach { remove(it) }
                     }
                     render()
                 }
@@ -210,7 +309,7 @@ fun FLUXApp.settings() {
     groupHeading("About")
     group("FLUX", "0.1.0") {}
     body.addView(
-        label("Playback powered by VideoLAN libVLC", 13, false, android.graphics.Color.GRAY).apply {
+        label("Playback powered by VideoLAN libVLC", 13, false, Color.GRAY).apply {
             pad(16, 10)
         }
     )

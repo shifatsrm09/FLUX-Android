@@ -2,9 +2,11 @@ package app.flux
 
 import android.app.*
 import android.content.*
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.*
 import android.view.*
 import android.widget.*
@@ -28,13 +30,26 @@ class FLUXApp : Activity() {
     fun enabled(k: String, d: Boolean = true) = pref(k, d.toString()).toBoolean()
 
     val server
-        get() = pref("server", "0").toInt()
+        get() = pref("server", "0").toIntOrNull()?.coerceIn(servers.indices) ?: 0
+
+    fun effectiveServer(): Int {
+        val preferred = server
+        return if (preferred in connections.available) preferred
+        else connections.available.firstOrNull() ?: preferred
+    }
+
+    val connections by lazy { ServerConnections(this) }
+    val downloader by lazy { RangeDownloader(this) }
+    val sync by lazy { DeviceSync(this) }
 
     val io = Executors.newFixedThreadPool(5)
     val images = Executors.newFixedThreadPool(5)
     val main = Handler(Looper.getMainLooper())
     var openSearch: (() -> Unit)? = null
     var allPicks = false
+    var libraryQuery = ""
+    var importingFolderName: String? = null
+    var cancelFolderImport: (() -> Unit)? = null
     var tab = 0
     @Volatile var generation = 0
     @Volatile var collecting: Item? = null
@@ -46,8 +61,11 @@ class FLUXApp : Activity() {
     var playlist = listOf<Item>()
     val posters = android.util.LruCache<String, Bitmap>(60)
 
+    private var hasStartedOnce = false
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         window.setBackgroundDrawable(Color.BLACK.toDrawable())
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, i ->
@@ -61,10 +79,56 @@ class FLUXApp : Activity() {
             androidx.core.view.WindowInsetsCompat.CONSUMED
         }
         render()
+        connections.startOnce()
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val uri = intent?.dataString ?: return
+        sync.openDeepLink(uri)
+    }
+
+    fun onOfflineDetected() {
+        val active = player
+        if (active != null && !active.item.url.startsWith("file:")) {
+            closePlayer()
+        } else if (player == null) {
+            render()
+        }
+    }
+
+    fun openServerSettings() {
+        if (player != null) closePlayer()
+        tab = 3
+        stack.clear()
+        stack.add {
+            heading("Media Servers")
+            serverSettings()
+        }
+        render()
+    }
+
+    fun openSyncSettings() {
+        if (player != null) closePlayer()
+        tab = 3
+        stack.clear()
+        stack.add {
+            heading("Sync Devices")
+            syncDevicesScreen()
+        }
+        render()
     }
 
     fun render() {
         generation++
+        connections.onChange = null
+        sync.onChange = null
         val root = column().apply { setBackgroundColor(Color.BLACK) }
         body = column().apply { pad(12, 8) }
         val scroll =
@@ -79,7 +143,8 @@ class FLUXApp : Activity() {
                         e.actionMasked == MotionEvent.ACTION_UP &&
                             e.y - startY > dp(72) &&
                             tab == 0 &&
-                            stack.isEmpty()
+                            stack.isEmpty() &&
+                            !connections.offline
                     ) {
                         view.performClick()
                         openSearch?.invoke()
@@ -123,6 +188,7 @@ class FLUXApp : Activity() {
             cell.setOnClickListener {
                 tab = i
                 stack.clear()
+                if (i == 0) allPicks = false
                 render()
             }
             nav.addView(cell, LinearLayout.LayoutParams(0, dp(58), 1f))
@@ -180,13 +246,18 @@ class FLUXApp : Activity() {
     override fun onStart() {
         super.onStart()
         stopped = false
+        if (hasStartedOnce) connections.scheduleRefresh()
+        hasStartedOnce = true
+        sync.setActive(true)
     }
 
     override fun onStop() {
         stopped = true
+        sync.setActive(false)
         player?.let {
             it.save()
-            if (!isInPictureInPictureMode && !enabled("backgroundPlay") && it.vlc.isPlaying) it.vlc.pause()
+            if (!isInPictureInPictureMode && !enabled("backgroundPlay") && it.vlc.isPlaying)
+                it.vlc.pause()
         }
         super.onStop()
     }
@@ -196,6 +267,9 @@ class FLUXApp : Activity() {
         player?.release()
         player = null
         party?.leave()
+        connections.shutdown()
+        downloader.shutdown()
+        sync.shutdown()
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
         images.shutdownNow()
@@ -314,8 +388,20 @@ class FLUXApp : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (result != RESULT_OK) return
-        val uri = data?.data ?: return
-        if (code == 2) player?.subtitle(uri) else importVideo(uri)
+        if (result != RESULT_OK || data == null) return
+        when (code) {
+            2 -> data.data?.let { player?.subtitle(it) }
+            3 -> data.data?.let { promptImportAction(listOf(it), isFolder = true) }
+            1 -> {
+                val uris = mutableListOf<Uri>()
+                val clip = data.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
+                } else {
+                    data.data?.let { uris.add(it) }
+                }
+                if (uris.isNotEmpty()) promptImportAction(uris, isFolder = false)
+            }
+        }
     }
 }

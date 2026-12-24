@@ -6,11 +6,17 @@ import android.widget.*
 import org.json.*
 
 fun FLUXApp.browse() {
+    val activeParty = party?.active == true
+    val searchBtn =
+        icon(R.drawable.search, "Search") {
+                if (!connections.offline) openSearch?.invoke()
+            }
+            .apply { alpha = if (connections.offline) 0.35f else 1f }
     heading(
         "FLUX",
         icon(R.drawable.people, "Teleparty") { teleparty() }
-            .apply { if (party != null) setColorFilter(blue) },
-        icon(R.drawable.search, "Search") { openSearch?.invoke() },
+            .apply { if (activeParty) setColorFilter(Color.GREEN) },
+        searchBtn,
     )
     val home = body
     val header = column()
@@ -18,53 +24,90 @@ fun FLUXApp.browse() {
     val content = column()
     home.addView(content)
     body = content
-    openSearch = { showSearch(header, content) }
+    openSearch = { if (!connections.offline) showSearch(header, content) }
+
+    val activeServer = effectiveServer()
+    val showPicks = enabled("showTopPicks")
+    if (showPicks) {
+        val feature = HomeFeatureStore.movie(this, activeServer, nextLaunch = false)
+        val upcoming = HomeFeatureStore.movie(this, activeServer, nextLaunch = true)
+        if (feature != null) {
+            val heroHeight = maxOf(dp(260), (resources.displayMetrics.heightPixels * 0.56f).toInt())
+            content.addView(
+                homeHero(feature, upcoming, heroHeight),
+                LinearLayout.LayoutParams(MATCH, heroHeight).apply {
+                    setMargins(-dp(12), -dp(8), -dp(12), dp(8))
+                },
+            )
+        }
+    }
+
     val history = items("history")
     if (enabled("showContinueWatching") && history.isNotEmpty()) {
         section("Continue Watching")
         grid(history.take(20), true)
     }
-    if (enabled("showTopPicks")) {
-        section("Top Picks")
-        val list = picks()
-        grid(if (allPicks) list else list.take(6), personal = true)
-        if (list.size > 6)
-            body.addView(
-                button(if (allPicks) "Show Less ⌃" else "Show More ⌄") {
-                        allPicks = !allPicks
-                        render()
+    if (showPicks) {
+        val list = picks(activeServer)
+        if (list.isNotEmpty()) {
+            section("Popular on FLUX")
+            grid(if (allPicks) list else list.take(6), personal = true)
+            if (list.size > 6) {
+                val pill =
+                    button(if (allPicks) "Show Less ⌃" else "Show More ⌄") {
+                            allPicks = !allPicks
+                            render()
+                        }
+                        .apply {
+                            setTextColor(blue)
+                            textSize = 13f
+                            background = round(0x245065FF, 20)
+                            setPadding(dp(14), dp(6), dp(14), dp(6))
+                            minHeight = dp(34)
+                        }
+                val wrap =
+                    row().apply {
+                        gravity = Gravity.CENTER
+                        pad(0, 6)
+                        addView(pill)
                     }
-                    .apply {
-                        setTextColor(blue)
-                        gravity = Gravity.START
-                        textSize = 14f
-                    }
-            )
-    }
-    section(servers[server])
-    categories()
-        .groupBy { it.detail }
-        .forEach { (group, items) ->
-            if (group != items.first().title) section(group)
-            items.forEach { item ->
-                option(item.title) { open(item) }
-                    .setOnLongClickListener {
-                        actions(item)
-                        true
-                    }
+                body.addView(wrap)
             }
         }
+    }
+    packageSection()
 }
 
 fun FLUXApp.find(root: Item? = null) {
-    input("Search ${root?.title ?: servers[server]}") { q ->
+    if (connections.offline) {
+        toast("No BDIX connection")
+        return
+    }
+    input("Search ${root?.title ?: servers[effectiveServer()]}") { q ->
         if (q.isNotBlank()) results(q) { search(q, root) }
     }
 }
 
 fun FLUXApp.open(item: Item, list: List<Item> = listOf(item)) {
     if (item.kind == "video") {
-        playlist = episodes(item, list)
+        if (!item.url.startsWith("file:") && connections.offline) {
+            toast("No BDIX connection")
+            return
+        }
+        val pool =
+            if (item.episodes.isNotEmpty())
+                item.episodes.map {
+                    Item(
+                        it.title,
+                        it.url,
+                        "video",
+                        item.poster,
+                        it.season,
+                        item.posterTitle,
+                    )
+                }
+            else list
+        playlist = episodes(item, pool)
         play(item)
     } else results(item.title, item) { listing(item) }
 }
@@ -128,10 +171,11 @@ fun FLUXApp.grid(data: List<Item>, horizontal: Boolean = false, personal: Boolea
                 container.addView(line)
             }
             val card = column()
-            val frame = FrameLayout(this).apply {
-                background = round(panel, 12)
-                clipToOutline = true
-            }
+            val frame =
+                FrameLayout(this).apply {
+                    background = round(panel, 0)
+                    clipToOutline = true
+                }
             frame.addView(fallback(item))
             val art = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
             frame.addView(art)
@@ -140,21 +184,27 @@ fun FLUXApp.grid(data: List<Item>, horizontal: Boolean = false, personal: Boolea
                 val position = pref("pos:" + item.url).toLongOrNull() ?: 0L
                 val length = pref("duration:" + item.url).toLongOrNull() ?: 0L
                 if (position > 0 && length > 0) {
-                    val strip = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-                    strip.max = 1000
-                    strip.progress = (position * 1000 / length).toInt()
-                    strip.progressTintList = android.content.res.ColorStateList.valueOf(blue)
-                    frame.addView(strip, FrameLayout.LayoutParams(MATCH, dp(6), Gravity.BOTTOM))
+                    val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                    bar.max = 1000
+                    bar.progress = (position * 1000 / length).toInt()
+                    bar.progressTintList = android.content.res.ColorStateList.valueOf(blue)
+                    frame.addView(bar, FrameLayout.LayoutParams(MATCH, dp(6), Gravity.BOTTOM))
                 }
             }
             card.addView(frame, LinearLayout.LayoutParams(MATCH, (width - dp(8)) * 3 / 2))
             card.addView(
-                label(if (personal) item.displayTitle(enabled("mediaTitleNormalization")) else item.title.clean(), 13, true).apply {
-                    maxLines = 2
-                    minLines = 2
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                    pad(0, 6)
-                }
+                label(
+                        if (personal) item.displayTitle(enabled("mediaTitleNormalization"))
+                        else item.title.clean(),
+                        13,
+                        true,
+                    )
+                    .apply {
+                        maxLines = 2
+                        minLines = 2
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        pad(0, 6)
+                    }
             )
             card.setOnClickListener { open(item, data) }
             card.setOnLongClickListener {
