@@ -12,17 +12,13 @@ if /i "%~1"=="--reset" (
     shift
 )
 set "APK=%~f1"
-if defined RESET if not defined APK if exist "build\outputs\apk\debug\FLUX-android-debug.apk" set "APK=%CD%\build\outputs\apk\debug\FLUX-android-debug.apk"
+if defined RESET if not defined APK if exist "build\FLUX-Android.apk" set "APK=%CD%\build\FLUX-Android.apk"
+if not defined APK if exist "build\FLUX-Android.apk" set "APK=%CD%\build\FLUX-Android.apk"
 if not defined APK if exist "FLUX.apk" set "APK=%CD%\FLUX.apk"
 if defined APK goto inspect
 
-echo Building the current FLUX source...
-call gradlew.bat clean assembleDebug --no-build-cache
-if errorlevel 1 goto failed
-for %%F in ("build\outputs\apk\debug\*.apk") do (
-    if defined APK goto failed
-    set "APK=%%~fF"
-)
+echo Missing APK. Run build.bat first to build build\FLUX-Android.apk.
+goto failed
 
 :inspect
 if not exist "%APK%" (
@@ -85,7 +81,7 @@ if %remaining% leq 0 (
     echo Timed out waiting for %AVD%.
     goto failed
 )
-timeout /t 2 /nobreak >nul
+ping -n 3 127.0.0.1 >nul
 goto poll
 
 :install
@@ -101,8 +97,11 @@ exit /b 0
 set "SERIAL="
 for /f "tokens=1,2" %%D in ('adb devices') do (
     if "%%E"=="device" for /f "tokens=1 delims=-" %%P in ("%%D") do (
-        if "%%P"=="emulator" for /f "delims=" %%N in ('adb -s %%D emu avd name 2^>nul') do (
-            if "%%N"=="%AVD%" set "SERIAL=%%D"
+        if "%%P"=="emulator" (
+            if not defined SERIAL set "SERIAL=%%D"
+            for /f "delims=" %%N in ('adb -s %%D emu avd name 2^>nul') do (
+                if /i "%%N"=="%AVD%" set "SERIAL=%%D"
+            )
         )
     )
 )
