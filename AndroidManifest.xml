@@ -1,8 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="FLUX"
         android:dataExtractionRules="@xml/backup_rules" android:allowBackup="false" android:usesCleartextTraffic="true" android:icon="@mipmap/icon">
         <service android:name=".PlaybackService" android:exported="false"

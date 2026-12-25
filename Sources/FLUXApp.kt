@@ -60,6 +60,7 @@ class FLUXApp : Activity() {
     val librarySelected = mutableSetOf<String>()
     var downloadsSelecting = false
     val downloadsSelected = mutableSetOf<String>()
+    var onCameraPermissionResult: ((Boolean) -> Unit)? = null
     var importingFolderName: String? = null
     var cancelFolderImport: (() -> Unit)? = null
     var tab = 0
@@ -139,10 +140,7 @@ class FLUXApp : Activity() {
         if (player != null) closePlayer()
         tab = 3
         stack.clear()
-        stack.add {
-            heading("Media Servers")
-            serverSettings()
-        }
+        stack.add { serverSettings() }
         render()
     }
 
@@ -150,10 +148,7 @@ class FLUXApp : Activity() {
         if (player != null) closePlayer()
         tab = 3
         stack.clear()
-        stack.add {
-            heading("Sync Devices")
-            syncDevicesScreen()
-        }
+        stack.add { syncDevicesScreen() }
         render()
     }
 
@@ -636,6 +631,22 @@ class FLUXApp : Activity() {
         dialog = showFluxDialog(box)
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         field.requestFocus()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 42) {
+            val granted =
+                grantResults.isNotEmpty() &&
+                    grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val cb = onCameraPermissionResult
+            onCameraPermissionResult = null
+            cb?.invoke(granted)
+        }
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {

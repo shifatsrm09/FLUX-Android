@@ -16,6 +16,13 @@ class DeviceSync(val app: FLUXApp) {
         private val JSON_MEDIA = "application/json".toMediaType()
 
         fun valid(code: String): Boolean = code.length == 10 && code.all { it in '0'..'9' }
+
+        fun pairingCode(value: String): String? {
+            val prefix = "flux://sync/pair?code="
+            if (!value.startsWith(prefix)) return null
+            val pin = value.removePrefix(prefix)
+            return if (valid(pin)) pin else null
+        }
     }
 
     var link: SyncLink? = null
@@ -86,13 +93,39 @@ class DeviceSync(val app: FLUXApp) {
                 .build()
         client.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            val obj = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
-            if (obj.optBoolean("revoked", false)) {
+            val obj = if (raw.isNotBlank()) runCatching { JSONObject(raw) }.getOrDefault(JSONObject()) else JSONObject()
+            if (resp.code == 403 && obj.optBoolean("revoked", false)) {
                 if (link?.id == group.id) disconnect()
                 throw SyncFailure("revoked")
             }
-            if (resp.code != 200) throw SyncFailure("unavailable")
+            if (resp.code != 200) throw SyncFailure("http:${resp.code}")
             return obj
+        }
+    }
+
+    private fun failureMessage(error: Throwable, step: String, httpCode: Int? = null): String {
+        val code =
+            httpCode
+                ?: (error as? SyncFailure)
+                    ?.message
+                    ?.takeIf { it.startsWith("http:") }
+                    ?.removePrefix("http:")
+                    ?.toIntOrNull()
+        if (code != null && code >= 400) {
+            val reason =
+                when {
+                    code == 409 && step == "Add device" -> "The group has 10 devices. Disconnect one first."
+                    code == 409 || code == 410 -> "Code expired, already used or unavailable. Create a new code."
+                    code == 429 -> "Too many requests. Wait one minute and retry."
+                    code == 401 || code == 403 -> "Access denied. Start pairing again."
+                    else -> "The service rejected the request. Try again."
+                }
+            return "$step failed (HTTP $code). $reason"
+        }
+        return when ((error as? SyncFailure)?.message) {
+            "revoked" -> "This device no longer has access to the sync group."
+            "invalid" -> "$step failed. The encrypted data couldn’t be verified."
+            else -> "$step failed. ${error.message ?: "Please try again."}"
         }
     }
 
@@ -124,6 +157,7 @@ class DeviceSync(val app: FLUXApp) {
                 )
         candidate = group
         hosting = input == null
+        status = ""
         pairing = true
         pairStatus = "Connecting…"
         notifyUI()
@@ -132,12 +166,14 @@ class DeviceSync(val app: FLUXApp) {
         val localPub = X25519.publicFromPrivate(localPriv)
 
         worker.execute {
+            var step = "Create group"
             try {
                 if (hosting && link == null) {
                     postSync("create", group, JSONObject())
                 }
                 if (!pairing || candidate !== group) return@execute
 
+                step = "Pairing connection"
                 val wsReq =
                     buildRequest(if (hosting) "pair/host" else "pair/join", socket = true)
                         .header("X-Room", pin)
@@ -156,20 +192,20 @@ class DeviceSync(val app: FLUXApp) {
 
                             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                                 if (pairSocket === webSocket) {
-                                    cancel("Pairing ended. Check the code or create a new one.")
+                                    cancel(failureMessage(t, "Pairing connection", response?.code))
                                 }
                             }
 
                             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                                 if (pairSocket === webSocket && pairing) {
-                                    cancel("Pairing ended. Check the code or create a new one.")
+                                    cancel("The pairing session ended. Create a new code and try again.")
                                 }
                             }
                         },
                     )
                 pairSocket = ws
-            } catch (_: Exception) {
-                cancel("Pairing ended. Check the code or create a new one.")
+            } catch (e: Exception) {
+                cancel(failureMessage(e, step))
             }
         }
     }
@@ -184,28 +220,41 @@ class DeviceSync(val app: FLUXApp) {
         localPub: ByteArray,
     ) {
         worker.execute {
+            var step = "Pairing connection"
             try {
                 if (pairSocket !== socket) return@execute
                 if (hosting && message == "ready") {
                     code = pin
-                    pairStatus = "Enter this code on your other device within five minutes."
+                    pairStatus = "Valid for five minutes. Keep this code private. Anyone with it can join."
                     notifyUI()
                 } else if (secret != null) {
                     val key = secret!!
                     if (hosting && message == "confirmed" && !agreed) {
-                        canApprove = true
-                        pairStatus = "The other device confirmed. Check the characters before approving."
+                        // Match FLUX-iOS: only the joining device asks the user to confirm.
+                        agreed = true
+                        pairStatus = "Linking…"
                         notifyUI()
+                        step = "Add device"
+                        postSync("add", group, json("id" to peerId))
+                        if (pairSocket !== socket) return@execute
+                        if (link == null) install(group)
+                        step = "Send invitation"
+                        val invite = json("room" to group.room, "key" to group.key.toSyncHex()).toString()
+                        socket.send(key.sealString(invite, pin))
                     } else if (hosting && agreed && message == "sent") {
                         cancel()
                         exchange()
                     } else if (!hosting && agreed) {
+                        step = "Verify invitation"
                         val invite = JSONObject(key.openString(message, pin))
                         val invRoom = invite.getString("room")
                         invRoom.fromSyncHex(32)
                         val invKey = invite.getString("key").fromSyncHex(32)
                         val joined = SyncLink(room = invRoom, token = token, key = invKey)
-                        postSync("sync", joined, json("since" to 0, "rows" to JSONArray()))
+                        step = "Check group access"
+                        val reply = postSync("sync", joined, json("since" to 0, "rows" to JSONArray()))
+                        val verifiedMembers = parseMembers(reply.optJSONArray("members"))
+                        if (verifiedMembers.none { it.id == joined.id }) throw SyncFailure("revoked")
                         if (pairSocket !== socket) return@execute
                         install(joined)
                         cancel()
@@ -213,6 +262,7 @@ class DeviceSync(val app: FLUXApp) {
                         throw SyncFailure("invalid")
                     }
                 } else {
+                    step = "Verify device"
                     val other = JSONObject(message)
                     val otherId = other.getString("id")
                     otherId.fromSyncHex(32)
@@ -231,40 +281,31 @@ class DeviceSync(val app: FLUXApp) {
                     comparison =
                         listOf(0, 4, 8).joinToString(" ") { matchHex.substring(it, it + 4) }.uppercase()
                     pairStatus =
-                        if (hosting) "Compare both screens. Confirm on the joining device first."
+                        if (hosting) "Confirm on the joining device. Cancel if the codes differ."
                         else "Confirm only if both screens match."
                     canApprove = !hosting
                     notifyUI()
                 }
-            } catch (_: Exception) {
-                if (pairSocket === socket) cancel("Pairing ended. Check the code or create a new one.")
+            } catch (e: Exception) {
+                if (pairSocket === socket) cancel(failureMessage(e, step))
             }
         }
     }
 
     fun approve() {
         val socket = pairSocket ?: return
-        val group = candidate ?: return
-        val key = secret ?: return
-        if (!canApprove) return
+        if (hosting || !canApprove) return
         canApprove = false
         agreed = true
-        pairStatus = if (hosting) "Linking…" else "Waiting for approval on the other device…"
+        pairStatus = "Linking…"
         notifyUI()
 
         worker.execute {
             try {
-                if (hosting) {
-                    postSync("add", group, json("id" to peerId))
-                    if (pairSocket !== socket) return@execute
-                    if (link == null) install(group)
-                    val invite = json("room" to group.room, "key" to group.key.toSyncHex()).toString()
-                    socket.send(key.sealString(invite, code))
-                } else {
-                    socket.send("confirmed")
-                }
-            } catch (_: Exception) {
-                if (pairSocket === socket) cancel("Couldn’t complete pairing. Try again.")
+                if (pairSocket !== socket) return@execute
+                socket.send("confirmed")
+            } catch (e: Exception) {
+                if (pairSocket === socket) cancel(failureMessage(e, "Send confirmation"))
             }
         }
     }
