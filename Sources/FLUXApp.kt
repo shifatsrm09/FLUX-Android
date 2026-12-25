@@ -47,6 +47,12 @@ class FLUXApp : Activity() {
     val main = Handler(Looper.getMainLooper())
     var openSearch: (() -> Unit)? = null
     var allPicks = false
+    var browseSearchOpen = false
+    var browseSearchQuery = ""
+    var topInset = 0
+    var bottomInset = 0
+    var leftInset = 0
+    var rightInset = 0
     var libraryQuery = ""
     var downloadsQuery = ""
     var libraryFolder: String? = null
@@ -73,15 +79,29 @@ class FLUXApp : Activity() {
         super.onCreate(state)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         window.setBackgroundDrawable(Color.BLACK.toDrawable())
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, i ->
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, i ->
             val bars =
                 i.getInsets(
                     androidx.core.view.WindowInsetsCompat.Type.systemBars() or
-                        androidx.core.view.WindowInsetsCompat.Type.displayCutout() or
-                        androidx.core.view.WindowInsetsCompat.Type.ime()
+                        androidx.core.view.WindowInsetsCompat.Type.displayCutout()
                 )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            val changed =
+                bars.top != topInset ||
+                    bars.bottom != bottomInset ||
+                    bars.left != leftInset ||
+                    bars.right != rightInset
+            topInset = bars.top
+            bottomInset = bars.bottom
+            leftInset = bars.left
+            rightInset = bars.right
+            if (changed && player == null) render()
             androidx.core.view.WindowInsetsCompat.CONSUMED
         }
         render()
@@ -101,6 +121,8 @@ class FLUXApp : Activity() {
     }
 
     fun onOfflineDetected() {
+        browseSearchOpen = false
+        browseSearchQuery = ""
         val active = player
         if (active != null && !active.item.url.startsWith("file:")) {
             closePlayer()
@@ -131,39 +153,12 @@ class FLUXApp : Activity() {
         render()
     }
 
-    fun render() {
-        generation++
-        connections.onChange = null
-        sync.onChange = null
-        val root = column().apply { setBackgroundColor(Color.BLACK) }
-        body = column().apply { pad(12, 8) }
-        val scroll =
-            ScrollView(this).apply {
-                addView(body)
-                var startY = 0f
-
-                setOnTouchListener { view, e ->
-                    if (e.actionMasked == MotionEvent.ACTION_DOWN)
-                        startY = if (scrollY == 0) e.y else Float.MAX_VALUE
-                    if (
-                        e.actionMasked == MotionEvent.ACTION_UP &&
-                            e.y - startY > dp(72) &&
-                            tab == 0 &&
-                            stack.isEmpty() &&
-                            !connections.offline
-                    ) {
-                        view.performClick()
-                        openSearch?.invoke()
-                    }
-                    false
-                }
-            }
-        openSearch = null
-        root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+    fun buildBottomChrome(): LinearLayout {
+        val chrome = column()
         player
             ?.takeIf { it.minimized }
             ?.let {
-                root.addView(
+                chrome.addView(
                     it.miniBar(),
                     LinearLayout.LayoutParams(MATCH, WRAP).apply {
                         setMargins(dp(10), 0, dp(10), dp(4))
@@ -174,14 +169,14 @@ class FLUXApp : Activity() {
             row().apply {
                 setPadding(dp(4), dp(4), dp(4), dp(4))
                 background =
-                    round(Color.rgb(28, 28, 30), 34).apply {
+                    round(Color.argb(232, 28, 28, 30), 34).apply {
                         setStroke(dp(1), Color.argb(55, 255, 255, 255))
                     }
             }
         listOf("Browse", "Bookmarks", "Library", "Settings").forEachIndexed { i, name ->
             val cell = column().apply { gravity = Gravity.CENTER }
             val color = if (tab == i) blue else Color.WHITE
-            if (tab == i) cell.background = round(Color.rgb(10, 10, 12), 28)
+            if (tab == i) cell.background = round(Color.argb(220, 10, 10, 12), 28)
             cell.addView(
                 ImageView(this).apply {
                     setImageResource(
@@ -203,7 +198,11 @@ class FLUXApp : Activity() {
             cell.setOnClickListener {
                 tab = i
                 stack.clear()
-                if (i == 0) allPicks = false
+                if (i == 0) {
+                    allPicks = false
+                    browseSearchOpen = false
+                    browseSearchQuery = ""
+                }
                 if (i != 2) {
                     librarySelecting = false
                     librarySelected.clear()
@@ -212,16 +211,39 @@ class FLUXApp : Activity() {
             }
             nav.addView(cell, LinearLayout.LayoutParams(0, dp(54), 1f))
         }
-        root.addView(
+        chrome.addView(
             nav,
             LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                setMargins(dp(14), dp(4), dp(14), dp(8))
+                setMargins(dp(14), dp(4), dp(14), dp(8) + bottomInset)
             },
         )
+        return chrome
+    }
+
+    fun render() {
+        generation++
+        connections.onChange = null
+        sync.onChange = null
+        openSearch = null
+
+        if (tab == 0 && stack.isEmpty()) {
+            setContentView(buildBrowseRoot())
+            return
+        }
+
+        val root =
+            column().apply {
+                setBackgroundColor(Color.BLACK)
+                setPadding(leftInset, topInset, rightInset, 0)
+            }
+        body = column().apply { pad(12, 8) }
+        val scroll = ScrollView(this).apply { addView(body) }
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        root.addView(buildBottomChrome(), LinearLayout.LayoutParams(MATCH, WRAP))
         setContentView(root)
         stack.lastOrNull()?.invoke()
             ?: when (tab) {
-                0 -> browse()
+                0 -> Unit
                 1 -> collection("Bookmarks", "marks")
                 2 -> library()
                 else -> settings()
@@ -239,6 +261,11 @@ class FLUXApp : Activity() {
             player?.minimized == false -> dismissPlayer()
             stack.isNotEmpty() -> {
                 stack.removeAt(stack.lastIndex)
+                render()
+            }
+            tab == 0 && browseSearchOpen -> {
+                browseSearchOpen = false
+                browseSearchQuery = ""
                 render()
             }
             tab == 2 && librarySelecting -> {

@@ -26,17 +26,7 @@ fun FLUXApp.remember(key: String, item: Item) {
 }
 
 fun FLUXApp.collection(title: String, key: String) {
-    heading(
-        title,
-        icon(R.drawable.search, "Search $title") {
-            input("Search $title") { q ->
-                push {
-                    heading(q)
-                    grid(items(key).filter { it.title.contains(q, true) })
-                }
-            }
-        },
-    )
+    heading(title)
     val list = items(key)
     if (list.isEmpty()) section(if (key == "marks") "No bookmarks yet" else "No watch history")
     grid(list, personal = true)

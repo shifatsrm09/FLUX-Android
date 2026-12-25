@@ -2,6 +2,9 @@ package app.flux
 
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.PaintDrawable
+import android.graphics.drawable.ShapeDrawable
+import android.graphics.drawable.shapes.RectShape
 import android.text.TextUtils
 import android.util.LruCache
 import android.view.*
@@ -71,7 +74,7 @@ object HomeFeatureStore {
     private fun cacheDir(app: FLUXApp): File =
         File(app.cacheDir, "FeaturedPosters").apply { mkdirs() }
 
-    private fun decodeDownsampled(bytes: ByteArray, maxDim: Int = 1440): Bitmap? {
+    private fun decodeDownsampled(bytes: ByteArray, maxDim: Int = 1800): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -127,55 +130,166 @@ object HomeFeatureStore {
     }
 }
 
-fun FLUXApp.homeHero(movie: Item, upcoming: Item?, heightPx: Int): View {
+/** Smooth multi-stop vertical gradient matching iOS LinearGradient(stops: ...). */
+private fun verticalGradient(colors: IntArray, positions: FloatArray): PaintDrawable =
+    PaintDrawable().apply {
+        shape = RectShape()
+        shaderFactory =
+            object : ShapeDrawable.ShaderFactory() {
+                override fun resize(width: Int, height: Int): Shader =
+                    LinearGradient(
+                        0f,
+                        0f,
+                        0f,
+                        height.toFloat(),
+                        colors,
+                        positions,
+                        Shader.TileMode.CLAMP,
+                    )
+            }
+    }
+
+data class HomeBackdropViews(
+    val root: FrameLayout,
+    val fadeOverlay: View,
+    val topHeaderScrim: View,
+)
+
+/**
+ * Fixed top-aligned full-bleed backdrop matching FLUX-iOS HomeBackdrop.
+ * Stays stationary while the page scrolls and gradually darkens via updateProgress(0..1).
+ */
+fun FLUXApp.homeBackdrop(movie: Item, upcoming: Item?, heightPx: Int): HomeBackdropViews {
+    val allInfo = HomeFeatureStore.info(this)
+    val info = allInfo[movie.title]
+    val token = generation
+
+    val container =
+        FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            clipChildren = true
+        }
+
+    // Top-aligned scaled-to-fill poster ImageView (matches iOS overlay(alignment: .top) scaledToFill)
+    val imageView =
+        object : ImageView(this) {
+                init {
+                    scaleType = ScaleType.MATRIX
+                    background =
+                        GradientDrawable(
+                            GradientDrawable.Orientation.TL_BR,
+                            intArrayOf(Color.rgb(41, 41, 41), Color.rgb(46, 61, 82), Color.BLACK),
+                        )
+                }
+
+                private fun updateTopCropMatrix() {
+                    val d = drawable ?: return
+                    val vw = width.toFloat()
+                    val vh = height.toFloat()
+                    val dw = d.intrinsicWidth.toFloat()
+                    val dh = d.intrinsicHeight.toFloat()
+                    if (vw <= 0f || vh <= 0f || dw <= 0f || dh <= 0f) return
+                    val scale = maxOf(vw / dw, vh / dh)
+                    val dx = (vw - dw * scale) * 0.5f
+                    val m = Matrix()
+                    m.setScale(scale, scale)
+                    m.postTranslate(dx, 0f) // top-aligned crop
+                    imageMatrix = m
+                }
+
+                override fun setImageBitmap(bm: Bitmap?) {
+                    super.setImageBitmap(bm)
+                    updateTopCropMatrix()
+                }
+
+                override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                    super.onSizeChanged(w, h, oldw, oldh)
+                    updateTopCropMatrix()
+                }
+            }
+    container.addView(imageView, FrameLayout.LayoutParams(MATCH, heightPx))
+
+    // Single smooth multi-stop scrim so artwork extends clearly behind logo, synopsis, and Play button,
+    // fading seamlessly into pure black right where Continue Watching / Popular on FLUX starts.
+    val mainScrim =
+        View(this).apply {
+            background =
+                verticalGradient(
+                    intArrayOf(
+                        0x99000000.toInt(),
+                        0x38000000,
+                        0x00000000,
+                        0x00000000,
+                        0x66000000,
+                        0xCC000000.toInt(),
+                        Color.BLACK,
+                    ),
+                    floatArrayOf(0f, 0.14f, 0.28f, 0.48f, 0.70f, 0.88f, 1f),
+                )
+        }
+    container.addView(mainScrim, FrameLayout.LayoutParams(MATCH, heightPx))
+
+    // Dynamic scroll-fade black overlay: alpha = 1 - (1 - progress)^2
+    val fadeOverlay =
+        View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            alpha = 0f
+        }
+    container.addView(fadeOverlay, FrameLayout.LayoutParams(MATCH, heightPx))
+
+    // Top 180dp header blackout gradient as user scrolls: alpha = t*t*(3 - 2*t)
+    val topHeaderScrim =
+        View(this).apply {
+            background =
+                verticalGradient(
+                    intArrayOf(Color.BLACK, Color.BLACK, 0x00000000),
+                    floatArrayOf(0f, 0.5f, 1f),
+                )
+            alpha = 0f
+        }
+    container.addView(topHeaderScrim, FrameLayout.LayoutParams(MATCH, dp(180), Gravity.TOP))
+
+    images.execute {
+        val posterUrl = movie.poster.ifBlank { info?.image("background").orEmpty() }
+        val posterBmp = HomeFeatureStore.loadImage(this, posterUrl, info?.imdbId, isLogo = false)
+        main.post {
+            if (!isDestroyed && generation == token && posterBmp != null) {
+                imageView.setImageBitmap(posterBmp)
+            }
+        }
+        if (upcoming != null) {
+            val nextInfo = allInfo[upcoming.title]
+            if (upcoming.poster.isNotBlank() && upcoming.poster != movie.poster) {
+                HomeFeatureStore.loadImage(this, upcoming.poster, nextInfo?.imdbId, isLogo = false)
+            }
+        }
+    }
+
+    return HomeBackdropViews(container, fadeOverlay, topHeaderScrim)
+}
+
+/**
+ * Scrollable transparent hero foreground (Logo + Synopsis + Play button) matching FLUX-iOS HomeFeature.
+ */
+fun FLUXApp.homeHeroForeground(movie: Item, upcoming: Item?, minHeightPx: Int): FrameLayout {
     val allInfo = HomeFeatureStore.info(this)
     val info = allInfo[movie.title]
     val name = info?.displayName ?: movie.title
     val token = generation
 
-    val hero =
+    val wrapper =
         FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(MATCH, heightPx)
-            clipChildren = true
-            clipToOutline = true
+            minimumHeight = minHeightPx
         }
-
-    val backdrop =
-        ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background =
-                GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(Color.rgb(41, 41, 41), Color.rgb(46, 61, 82), Color.BLACK),
-                )
-        }
-    hero.addView(backdrop, FrameLayout.LayoutParams(MATCH, MATCH))
-
-    // Dark gradient scrims matching iOS HomeBackdrop
-    val scrim =
-        View(this).apply {
-            background =
-                GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(
-                        0xAD000000.toInt(),
-                        0x33000000,
-                        0x00000000,
-                        0x99000000.toInt(),
-                        Color.BLACK,
-                    ),
-                )
-        }
-    hero.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
 
     val foreground =
         column().apply {
-            setPadding(dp(16), 0, dp(16), dp(14))
+            setPadding(dp(16), 0, dp(16), dp(12))
         }
 
     val logoHolder = FrameLayout(this)
     val titleFallback =
-        label(name, 28, true).apply {
+        label(name, 30, true, Color.WHITE).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setShadowLayer(8f, 0f, 2f, 0xB3000000.toInt())
@@ -184,18 +298,21 @@ fun FLUXApp.homeHero(movie: Item, upcoming: Item?, heightPx: Int): View {
         ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_START
             adjustViewBounds = true
+            maxWidth = dp(260)
+            maxHeight = dp(78)
             visibility = View.GONE
             contentDescription = name
         }
     logoHolder.addView(titleFallback, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.START))
-    logoHolder.addView(logoView, FrameLayout.LayoutParams(dp(240), dp(74), Gravity.BOTTOM or Gravity.START))
-    foreground.addView(logoHolder, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+    logoHolder.addView(logoView, FrameLayout.LayoutParams(dp(260), dp(78), Gravity.BOTTOM or Gravity.START))
+    foreground.addView(logoHolder, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
 
     if (info != null) {
         foreground.addView(
-            label(info.synopsis, 14, false, Color.WHITE).apply {
+            label(info.synopsis, 15, false, Color.WHITE).apply {
                 maxLines = 3
                 ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(dp(2).toFloat(), 1f)
                 setShadowLayer(8f, 0f, 2f, 0xB3000000.toInt())
             },
             LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) },
@@ -209,15 +326,15 @@ fun FLUXApp.homeHero(movie: Item, upcoming: Item?, heightPx: Int): View {
             background = round(Color.WHITE, 4)
             contentDescription = "Play $name"
             addView(
-                ImageView(this@homeHero).apply {
+                ImageView(this@homeHeroForeground).apply {
                     setImageResource(R.drawable.play)
                     setColorFilter(Color.BLACK)
                 },
-                LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(6) },
+                LinearLayout.LayoutParams(dp(15), dp(15)).apply { rightMargin = dp(6) },
             )
             addView(label("Play", 15, true, Color.BLACK))
             setOnClickListener {
-                if (resolving) return@setOnClickListener
+                if (resolving || wrapper.alpha < 0.05f) return@setOnClickListener
                 if (movie.kind == "video") {
                     open(movie)
                 } else {
@@ -234,41 +351,29 @@ fun FLUXApp.homeHero(movie: Item, upcoming: Item?, heightPx: Int): View {
         }
     foreground.addView(playBtn, LinearLayout.LayoutParams(dp(108), dp(44)))
 
-    hero.addView(
+    wrapper.addView(
         foreground,
         FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM or Gravity.START),
     )
 
-    // Load poster & logo asynchronously, prefetch next launch's artwork
     images.execute {
-        val posterUrl = movie.poster.ifBlank { info?.image("background").orEmpty() }
-        val posterBmp = HomeFeatureStore.loadImage(this, posterUrl, info?.imdbId, isLogo = false)
         val logoUrl = info?.image("logo").orEmpty()
         val logoBmp =
             if (logoUrl.isNotBlank()) HomeFeatureStore.loadImage(this, logoUrl, info?.imdbId, isLogo = true)
             else null
-
         main.post {
-            if (!isDestroyed && generation == token) {
-                if (posterBmp != null) backdrop.setImageBitmap(posterBmp)
-                if (logoBmp != null) {
-                    logoView.setImageBitmap(logoBmp)
-                    logoView.visibility = View.VISIBLE
-                    titleFallback.visibility = View.GONE
-                }
+            if (!isDestroyed && generation == token && logoBmp != null) {
+                logoView.setImageBitmap(logoBmp)
+                logoView.visibility = View.VISIBLE
+                titleFallback.visibility = View.GONE
             }
         }
-
         if (upcoming != null) {
-            val nextInfo = allInfo[upcoming.title]
-            if (upcoming.poster.isNotBlank() && upcoming.poster != movie.poster) {
-                HomeFeatureStore.loadImage(this, upcoming.poster, nextInfo?.imdbId, isLogo = false)
-            }
-            nextInfo?.image("logo")?.let {
-                HomeFeatureStore.loadImage(this, it, nextInfo.imdbId, isLogo = true)
+            allInfo[upcoming.title]?.image("logo")?.let {
+                HomeFeatureStore.loadImage(this, it, allInfo[upcoming.title]?.imdbId, isLogo = true)
             }
         }
     }
 
-    return hero
+    return wrapper
 }
