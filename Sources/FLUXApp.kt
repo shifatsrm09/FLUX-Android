@@ -68,6 +68,10 @@ class FLUXApp : Activity() {
     @Volatile var collecting: Item? = null
     val stack = mutableListOf<() -> Unit>()
     lateinit var body: LinearLayout
+    private var appShell: FrameLayout? = null
+    private var pageHost: FrameLayout? = null
+    private var miniHost: LinearLayout? = null
+    private var glassTabBar: LiquidGlassTabBar? = null
     var sleepDeadline = 0L
     var player: PlayerScreen? = null
     var party: TelepartySession? = null
@@ -152,49 +156,12 @@ class FLUXApp : Activity() {
         render()
     }
 
-    fun buildBottomChrome(): LinearLayout {
-        val chrome = column()
-        player
-            ?.takeIf { it.minimized }
-            ?.let {
-                chrome.addView(
-                    it.miniBar(),
-                    LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                        setMargins(dp(10), 0, dp(10), dp(4))
-                    },
-                )
-            }
-        val nav =
-            row().apply {
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-                background =
-                    round(Color.argb(232, 28, 28, 30), 34).apply {
-                        setStroke(dp(1), Color.argb(55, 255, 255, 255))
-                    }
-            }
-        listOf("Browse", "Bookmarks", "Library", "Settings").forEachIndexed { i, name ->
-            val cell = column().apply { gravity = Gravity.CENTER }
-            val color = if (tab == i) blue else Color.WHITE
-            if (tab == i) cell.background = round(Color.argb(220, 10, 10, 12), 28)
-            cell.addView(
-                ImageView(this).apply {
-                    setImageResource(
-                        listOf(
-                            R.drawable.browse,
-                            R.drawable.bookmark,
-                            R.drawable.library,
-                            R.drawable.gear,
-                        )[i]
-                    )
-                    setColorFilter(color)
-                },
-                LinearLayout.LayoutParams(dp(24), dp(24)).apply { bottomMargin = dp(2) },
-            )
-            cell.addView(label(name, 11, false, color).apply {
-                typeface = semibold()
-                gravity = 17
-            })
-            cell.setOnClickListener {
+    private fun ensureShell(): FrameLayout {
+        appShell?.let { return it }
+        val host = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val mini = column()
+        val bar =
+            LiquidGlassTabBar(this) { i ->
                 tab = i
                 stack.clear()
                 if (i == 0) {
@@ -207,16 +174,35 @@ class FLUXApp : Activity() {
                     librarySelected.clear()
                 }
                 render()
+            }.apply {
+                backdropSource = host
+                setActiveTab(tab, animate = false)
             }
-            nav.addView(cell, LinearLayout.LayoutParams(0, dp(54), 1f))
-        }
-        chrome.addView(
-            nav,
-            LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                setMargins(dp(14), dp(4), dp(14), dp(8) + bottomInset)
-            },
-        )
-        return chrome
+        val chrome =
+            column().apply {
+                clipChildren = false
+                clipToPadding = false
+                addView(mini, LinearLayout.LayoutParams(MATCH, WRAP))
+                addView(
+                    bar,
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                        setMargins(dp(14), 0, dp(14), bottomInset)
+                    },
+                )
+            }
+        val shell =
+            FrameLayout(this).apply {
+                setBackgroundColor(Color.BLACK)
+                clipChildren = false
+                clipToPadding = false
+                addView(host, FrameLayout.LayoutParams(MATCH, MATCH))
+                addView(chrome, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+            }
+        pageHost = host
+        miniHost = mini
+        glassTabBar = bar
+        appShell = shell
+        return shell
     }
 
     fun render() {
@@ -225,28 +211,55 @@ class FLUXApp : Activity() {
         sync.onChange = null
         openSearch = null
 
-        if (tab == 0 && stack.isEmpty()) {
-            setContentView(buildBrowseRoot())
-            return
-        }
+        val shell = ensureShell()
+        val host = pageHost!!
+        val mini = miniHost!!
+        val bar = glassTabBar!!
 
-        val root =
-            column().apply {
-                setBackgroundColor(Color.BLACK)
-                setPadding(leftInset, topInset, rightInset, 0)
+        (bar.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = bottomInset
+        bar.setActiveTab(tab, animate = true)
+
+        mini.removeAllViews()
+        player
+            ?.takeIf { it.minimized }
+            ?.let {
+                mini.addView(
+                    it.miniBar(),
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                        setMargins(dp(10), 0, dp(10), dp(4))
+                    },
+                )
             }
-        body = column().apply { pad(12, 8) }
-        val scroll = ScrollView(this).apply { addView(body) }
-        root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        root.addView(buildBottomChrome(), LinearLayout.LayoutParams(MATCH, WRAP))
-        setContentView(root)
-        stack.lastOrNull()?.invoke()
-            ?: when (tab) {
-                0 -> Unit
-                1 -> collection("Bookmarks", "marks")
-                2 -> library()
-                else -> settings()
-            }
+
+        host.removeAllViews()
+        if (tab == 0 && stack.isEmpty()) {
+            host.addView(buildBrowseRoot(), FrameLayout.LayoutParams(MATCH, MATCH))
+        } else {
+            val pageRoot =
+                column().apply {
+                    setBackgroundColor(Color.BLACK)
+                    setPadding(leftInset, topInset, rightInset, 0)
+                }
+            body = column().apply { pad(12, 8) }
+            val scroll =
+                ScrollView(this).apply {
+                    clipToPadding = false
+                    setPadding(0, 0, 0, dp(88) + bottomInset)
+                    addView(body)
+                }
+            pageRoot.addView(scroll, LinearLayout.LayoutParams(MATCH, MATCH))
+            host.addView(pageRoot, FrameLayout.LayoutParams(MATCH, MATCH))
+            stack.lastOrNull()?.invoke()
+                ?: when (tab) {
+                    0 -> Unit
+                    1 -> collection("Bookmarks", "marks")
+                    2 -> library()
+                    else -> settings()
+                }
+        }
+        if (shell.parent == null) {
+            setContentView(shell)
+        }
     }
 
     fun push(screen: () -> Unit) {

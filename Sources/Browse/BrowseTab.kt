@@ -424,12 +424,6 @@ fun FLUXApp.buildBrowseRoot(): View {
     foregroundCol.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
     root.addView(foregroundCol, FrameLayout.LayoutParams(MATCH, MATCH))
 
-    // Layer 2: Floating bottom tab bar over scrolling content (matches iOS Liquid Glass tab bar)
-    root.addView(
-        buildBottomChrome(),
-        FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM),
-    )
-
     return root
 }
 
