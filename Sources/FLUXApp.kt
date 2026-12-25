@@ -88,7 +88,7 @@ class FLUXApp : Activity() {
         }
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, i ->
             val bars =
-                i.getInsets(
+                i.getInsetsIgnoringVisibility(
                     androidx.core.view.WindowInsetsCompat.Type.systemBars() or
                         androidx.core.view.WindowInsetsCompat.Type.displayCutout()
                 )
@@ -101,7 +101,11 @@ class FLUXApp : Activity() {
             bottomInset = bars.bottom
             leftInset = bars.left
             rightInset = bars.right
-            if (changed && player == null) render()
+            if (changed) {
+                val active = player
+                if (active == null || active.minimized) render()
+                else active.updateSystemBars()
+            }
             androidx.core.view.WindowInsetsCompat.CONSUMED
         }
         render()
@@ -304,6 +308,7 @@ class FLUXApp : Activity() {
         if (hasStartedOnce) connections.scheduleRefresh()
         hasStartedOnce = true
         sync.setActive(true)
+        player?.onForeground()
     }
 
     override fun onStop() {
@@ -311,8 +316,10 @@ class FLUXApp : Activity() {
         sync.setActive(false)
         player?.let {
             it.save()
-            if (!isInPictureInPictureMode && !enabled("backgroundPlay") && it.vlc.isPlaying)
-                it.vlc.pause()
+            if (!isInPictureInPictureMode) {
+                if (!enabled("backgroundPlay") && it.vlc.isPlaying) it.vlc.pause()
+                it.onBackground()
+            }
         }
         super.onStop()
     }

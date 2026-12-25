@@ -28,6 +28,7 @@ fun FLUXApp.dismissPlayer() {
     val active = player ?: return
     if (party?.active == true) {
         active.minimize()
+        active.restoreSystemBars()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         render()
     } else closePlayer()
@@ -36,6 +37,7 @@ fun FLUXApp.dismissPlayer() {
 fun FLUXApp.closePlayer() {
     sleepDeadline = 0L
     party?.suspendPlayback()
+    player?.restoreSystemBars()
     player?.release()
     player = null
     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -43,14 +45,48 @@ fun FLUXApp.closePlayer() {
     render()
 }
 
+enum class PlayerAspectOption(val label: String, val vlcRatio: String? = null) {
+    ORIGINAL("Original"),
+    BEST_FIT("Best Fit"),
+    FILL_SCREEN("Fill Screen"),
+    RATIO_16_9("16:9", "16:9"),
+    RATIO_4_3("4:3", "4:3"),
+    RATIO_16_10("16:10", "16:10"),
+    RATIO_221("2.21:1", "221:100"),
+    RATIO_235("2.35:1", "235:100"),
+    RATIO_1_1("1:1", "1:1"),
+    RATIO_5_4("5:4", "5:4");
+
+    fun apply(vlc: MediaPlayer) {
+        vlc.scale = 0f
+        when (this) {
+            ORIGINAL, BEST_FIT -> {
+                vlc.aspectRatio = null
+                vlc.videoScale = MediaPlayer.ScaleType.SURFACE_BEST_FIT
+            }
+            FILL_SCREEN -> {
+                vlc.aspectRatio = null
+                vlc.videoScale = MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+            }
+            else -> {
+                vlc.videoScale = MediaPlayer.ScaleType.SURFACE_BEST_FIT
+                vlc.aspectRatio = vlcRatio
+            }
+        }
+    }
+}
+
 class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
     val lib = LibVLC(app, arrayListOf("--network-caching=1500"))
     val vlc = MediaPlayer(lib)
-    val controls = app.column()
+    val controls = FrameLayout(app)
+    private val controlsContent = app.column()
+    private val lowerBar = app.row().apply { gravity = Gravity.CENTER_VERTICAL }
     private val frame = FrameLayout(app)
     private val video = VLCVideoLayout(app)
     var minimized = false
         private set
+    private var viewsAttached = false
 
     private var miniToggle: TextView? = null
     private val hud = app.label("", 15, true)
@@ -97,7 +133,11 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
                 .coerceIn(.01f, 1f)
 
     private val spinner = ProgressBar(app)
-    private val durationLabel = app.label("", 13, true)
+    private val durationLabel =
+        app.label("", 13, false, Color.WHITE).apply {
+            typeface = app.semibold()
+            fontFeatureSettings = "tnum"
+        }
     private var popup: PopupWindow? = null
     private var endTimer = false
     var equalizer = preset
@@ -127,21 +167,51 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
 
     private var oldOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
     private val service = android.content.Intent(app, PlaybackService::class.java)
-    private val orange = 0xffff9500.toInt()
+    private val accent = blue
     private val title
         get() = item.displayTitle(app.enabled("mediaTitleNormalization"))
     val preferenceKey by lazy { historyItem.playbackKey() }
 
+    private var currentAspect = PlayerAspectOption.ORIGINAL
     private var packageBackups = ArrayDeque<String>()
     private var sourceStarted = 0L
     private var lastAdvance = 0L
     private var lastSourceTime = -1L
     private var episodesLoaded = false
 
+    private fun attachSurface() {
+        if (viewsAttached || minimized) return
+        viewsAttached = true
+        vlc.attachViews(video, null, false, false)
+    }
+
+    private fun detachSurface() {
+        if (!viewsAttached) return
+        viewsAttached = false
+        vlc.detachViews()
+    }
+
+    fun onBackground() {
+        if (!minimized) detachSurface()
+    }
+
+    fun onForeground() {
+        if (minimized || app.player !== this) return
+        if (!viewsAttached) {
+            attachSurface()
+            updateSystemBars()
+            currentAspect.apply(vlc)
+            if (vlc.isPlaying) {
+                val pos = vlc.time
+                if (pos > 0) vlc.time = pos
+            }
+        }
+    }
+
     fun minimize() {
         if (minimized) return
         minimized = true
-        vlc.detachViews()
+        detachSurface()
     }
 
     fun expand() {
@@ -151,7 +221,8 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
         miniToggle = null
         app.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
         app.setContentView(frame)
-        vlc.attachViews(video, null, false, false)
+        updateSystemBars()
+        attachSurface()
         reveal()
     }
 
@@ -176,8 +247,28 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
             bar
         }
 
-    private val progress = SeekBar(app)
-    private val time = app.label("", 13)
+    private val scrubber =
+        VLCScrubber(
+            app,
+            onEditingChanged = { editing, fraction ->
+                dragging = editing
+                if (editing) {
+                    app.main.removeCallbacksAndMessages("autohide")
+                    time.text = format((vlc.length * fraction).toLong())
+                } else {
+                    seek((vlc.length * fraction).toLong())
+                    reveal()
+                }
+            },
+            onValueChanged = { fraction ->
+                if (dragging) time.text = format((vlc.length * fraction).toLong())
+            },
+        )
+    private val time =
+        app.label("", 13, false, blue).apply {
+            typeface = app.semibold()
+            fontFeatureSettings = "tnum"
+        }
     private val transport = PlayerButton(app, PlayerGlyph.PAUSE, "Pause") { toggle() }
     private val skip
         get() = app.pref("skipSeconds", "10").toLongOrNull() ?: 10L
@@ -208,7 +299,8 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
             app.requestedOrientation = oldOrientation
         }
         if (::lockButton.isInitialized) {
-            lockButton.tint = if (rotationLocked) orange else Color.WHITE
+            lockButton.symbol = if (rotationLocked) PlayerGlyph.LOCK_FILLED else PlayerGlyph.LOCK
+            lockButton.tint = Color.WHITE
         }
         if (::rotateButton.isInitialized) {
             rotateButton.isEnabled = !rotationLocked
@@ -258,27 +350,48 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
             PlaybackService.activeArtwork = posters.get(item.poster)
 
             frame.setBackgroundColor(Color.BLACK)
-            frame.addView(video)
-            frame.addView(controls)
-            controls.background =
-                android.graphics.drawable.GradientDrawable(
-                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(0xb8000000.toInt(), 0, 0, 0xd1000000.toInt()),
-                )
-            controls.pad(12, 8)
-            val top = row()
+            frame.addView(video, FrameLayout.LayoutParams(MATCH, MATCH))
+            frame.addView(controls, FrameLayout.LayoutParams(MATCH, MATCH))
+
+            // Top & bottom scrim gradients matching FLUX-iOS PlayerScreen.swift (100dp top, 160dp bottom, clear middle)
+            val topScrim =
+                View(app).apply {
+                    background =
+                        android.graphics.drawable.GradientDrawable(
+                            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                            intArrayOf(0xB8000000.toInt(), 0x00000000),
+                        )
+                }
+            val bottomScrim =
+                View(app).apply {
+                    background =
+                        android.graphics.drawable.GradientDrawable(
+                            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                            intArrayOf(0x00000000, 0xD1000000.toInt()),
+                        )
+                }
+            controls.addView(topScrim, FrameLayout.LayoutParams(MATCH, dp(100), Gravity.TOP))
+            controls.addView(bottomScrim, FrameLayout.LayoutParams(MATCH, dp(160), Gravity.BOTTOM))
+            controls.addView(controlsContent, FrameLayout.LayoutParams(MATCH, MATCH))
+
             fun action(glyph: PlayerGlyph, name: String, block: () -> Unit) =
                 PlayerButton(app, glyph, name) {
                     reveal()
                     block()
                 }
+
+            // Top bar matching iOS PlayerScreen+Controls.swift
+            val top = row()
             top.addView(action(PlayerGlyph.CLOSE, "Close player") { dismissPlayer() }, dp(44), dp(44))
             top.addView(
-                label(this@PlayerScreen.title, 15).apply {
+                label(this@PlayerScreen.title, 15, false, Color.WHITE).apply {
                     maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
                 },
-                LinearLayout.LayoutParams(0, WRAP, 1f),
+                LinearLayout.LayoutParams(0, WRAP, 1f).apply {
+                    leftMargin = dp(8)
+                    rightMargin = dp(8)
+                },
             )
             rotateButton =
                 action(PlayerGlyph.ROTATE, "Rotate screen") {
@@ -288,100 +401,122 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
                             else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     }
                 }
-            top.addView(rotateButton, dp(44), dp(44))
-            top.addView(
-                icon(R.drawable.people, "Teleparty") { teleparty() }.apply {
-                    setColorFilter(if (party?.active == true) Color.GREEN else Color.WHITE)
-                },
-                dp(44),
-                dp(44),
-            )
+            top.addView(rotateButton, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(4) })
+            val partyBtn =
+                FrameLayout(app).apply {
+                    contentDescription = "Teleparty"
+                    addView(
+                        ImageView(app).apply {
+                            setImageResource(R.drawable.people)
+                            setColorFilter(
+                                if (party?.active == true) Color.rgb(48, 209, 88) else Color.WHITE
+                            )
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                        },
+                        FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER),
+                    )
+                    setOnClickListener {
+                        reveal()
+                        teleparty()
+                    }
+                }
+            top.addView(partyBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(4) })
             top.addView(action(PlayerGlyph.MORE, "More playback options") { more() }, dp(44), dp(44))
-            controls.addView(top)
-            val sides = row()
-            sides.addView(light, dp(32), dp(145))
+            controlsContent.addView(top, LinearLayout.LayoutParams(MATCH, WRAP))
+
+            // Side brightness & volume bars matching iOS VLCVerticalBar (28dp wide, 145dp track, centered vertically)
+            val sides =
+                row().apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+            sides.addView(light, dp(28), dp(175))
             sides.addView(Space(app), LinearLayout.LayoutParams(0, 1, 1f))
-            sides.addView(sound, dp(32), dp(145))
-            controls.addView(sides, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            sides.addView(sound, dp(28), dp(190))
+            controlsContent.addView(sides, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+            // Bottom stack: Timestamps -> VLCScrubber -> 3-group transport bar
             val times = row()
-            time.setTextColor(orange)
+            time.setTextColor(accent)
             times.addView(time, LinearLayout.LayoutParams(0, WRAP, 1f))
             durationLabel.setOnClickListener {
                 put("showRemainingTime", (!enabled("showRemainingTime", false)).toString())
                 reveal()
             }
-            durationLabel.pad(4, 6)
+            durationLabel.setPadding(dp(4), dp(2), 0, dp(2))
             times.addView(durationLabel)
-            controls.addView(times)
-            progress.progressTintList = android.content.res.ColorStateList.valueOf(orange)
-            progress.thumbTintList = progress.progressTintList
-            progress.contentDescription = "Playback position"
-            progress.max = 10000
-            progress.setOnSeekBarChangeListener(
-                object : SeekBar.OnSeekBarChangeListener {
-                    override fun onStartTrackingTouch(bar: SeekBar) {
-                        dragging = true
-                    }
+            controlsContent.addView(times, LinearLayout.LayoutParams(MATCH, WRAP))
 
-                    override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
-                        if (user) time.text = format(vlc.length * value / 10000)
-                    }
-
-                    override fun onStopTrackingTouch(bar: SeekBar) {
-                        dragging = false
-                        seek(vlc.length * bar.progress / 10000)
-                    }
-                }
+            controlsContent.addView(
+                scrubber,
+                LinearLayout.LayoutParams(MATCH, dp(24)).apply {
+                    topMargin = dp(6)
+                    bottomMargin = dp(6)
+                },
             )
-            controls.addView(progress)
-            val lower = row()
-            fun slot(view: View) = lower.addView(view, LinearLayout.LayoutParams(0, dp(48), 1f))
+
+            val lower = lowerBar
+            lower.removeAllViews()
+            val sideGap = if (landscape()) dp(10) else dp(2)
+            val centerGap = if (landscape()) dp(16) else dp(6)
+
             lockButton =
                 action(PlayerGlyph.LOCK, "Lock player") {
                     setPlayerLocked(!rotationLocked)
                 }
-            slot(lockButton)
-            slot(action(PlayerGlyph.TRACKS, "Audio and subtitles") { tracks() })
+            lower.addView(lockButton, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = sideGap })
+            lower.addView(action(PlayerGlyph.TRACKS, "Audio and subtitles") { tracks() }, dp(44), dp(44))
+            lower.addView(Space(app), LinearLayout.LayoutParams(0, 1, 1f))
+
             fun jump(direction: Int) {
                 val next = adjacent(direction)
                 if (next != null) play(next) else seek(vlc.time + direction * skip * 1000)
             }
-            slot(
+            lower.addView(
                 action(
                     PlayerGlyph.PREVIOUS,
                     if (adjacent(-1) != null) "Previous episode" else "Back $skip seconds",
                 ) {
                     jump(-1)
-                }
+                },
+                LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = centerGap },
             )
-            slot(transport)
-            slot(
+            lower.addView(
+                transport,
+                LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = centerGap },
+            )
+            lower.addView(
                 action(
                     PlayerGlyph.NEXT,
                     if (adjacent(1) != null) "Next episode" else "Forward $skip seconds",
                 ) {
                     jump(1)
-                }
+                },
+                dp(44),
+                dp(44),
             )
-            val modes = MediaPlayer.ScaleType.values()
-            slot(
+
+            lower.addView(Space(app), LinearLayout.LayoutParams(0, 1, 1f))
+            val aspectOptions = PlayerAspectOption.values()
+            lower.addView(
                 action(PlayerGlyph.ASPECT, "Aspect ratio") {
-                        selectAspect(modes[(vlc.videoScale.ordinal + 1) % modes.size])
+                        val next = aspectOptions[(currentAspect.ordinal + 1) % aspectOptions.size]
+                        selectAspect(next)
                     }
                     .apply {
                         setOnLongClickListener {
                             panel(
                                 "Aspect ratio",
-                                modes.map { aspectName(it) },
-                                vlc.videoScale.ordinal,
+                                aspectOptions.map { it.label },
+                                currentAspect.ordinal,
                             ) {
-                                selectAspect(modes[it])
+                                selectAspect(aspectOptions[it])
                             }
                             true
                         }
-                    }
+                    },
+                LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = sideGap },
             )
-            slot(
+            lower.addView(
                 action(PlayerGlyph.LIST, "Playlist") {
                     if (!episodesLoaded || playlist.size < 2) refreshEpisodes()
                     val entries =
@@ -393,16 +528,21 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
                     ) {
                         if (entries[it].url != item.url) play(entries[it])
                     }
-                }
+                },
+                dp(44),
+                dp(44),
             )
-            controls.addView(lower)
+            controlsContent.addView(
+                lower,
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(2) },
+            )
             unlock.visibility = View.GONE
             unlock.background = round(0x88000000.toInt(), 22)
             frame.addView(
                 unlock,
                 FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.START).apply {
-                    leftMargin = dp(14)
-                    topMargin = dp(10)
+                    leftMargin = dp(16)
+                    topMargin = dp(16)
                 },
             )
             frame.addView(spinner, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
@@ -435,9 +575,10 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
             frame.addView(failedBox, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
 
             setContentView(frame)
+            updateSystemBars()
             gestures(frame)
             reveal()
-            vlc.attachViews(video, null, false, false)
+            attachSurface()
 
             // Prepare package fallback mirrors if available
             val mirrors = MediaPackageCatalog.sources(this)[item.url]?.drop(1).orEmpty()
@@ -725,8 +866,8 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
             transport.symbol = if (playing) PlayerGlyph.PAUSE else PlayerGlyph.PLAY
             transport.contentDescription = if (playing) "Pause" else "Play"
             miniToggle?.text = if (playing) "Ⅱ" else "▶"
-            progress.isEnabled = duration > 0 && vlc.isSeekable
-            progress.progress = if (duration > 0) (t * 10000 / duration).toInt() else 0
+            scrubber.isEnabled = duration > 0 && vlc.isSeekable
+            if (!dragging) scrubber.value = if (duration > 0) (t.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
             time.text = format(t)
             durationLabel.text =
                 if (app.enabled("showRemainingTime", false)) "-" + format(duration - t)
@@ -773,7 +914,7 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
         save()
         vlc.setEventListener(null)
         vlc.stop()
-        if (!minimized) vlc.detachViews()
+        detachSurface()
         vlc.release()
         lib.release()
     }
@@ -791,18 +932,90 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
 
     private fun aspectKey() = preferenceKey + if (landscape()) ":landscape" else ":portrait"
 
-    private fun aspectName(mode: MediaPlayer.ScaleType) =
-        mode.name.removePrefix("SURFACE_").replace('_', ' ')
+    private fun selectAspect(option: PlayerAspectOption) {
+        currentAspect = option
+        option.apply(vlc)
+        app.put(aspectKey(), option.label)
+        feedback(option.label)
+    }
 
-    private fun selectAspect(mode: MediaPlayer.ScaleType) {
-        vlc.videoScale = mode
-        app.put(aspectKey(), mode.name)
-        feedback(aspectName(mode))
+    /**
+     * Issue #13: Hide system status & navigation bars in landscape fullscreen mode,
+     * and restore them in portrait or when leaving the player.
+     */
+    fun updateSystemBars() {
+        val controller =
+            androidx.core.view.WindowCompat.getInsetsController(app.window, app.window.decorView)
+        val isLand = landscape()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            app.window.attributes =
+                app.window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        if (isLand) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+        }
+        if (isLand) {
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            controlsContent.setPadding(
+                maxOf(app.dp(20), app.leftInset),
+                app.dp(8),
+                maxOf(app.dp(20), app.rightInset),
+                app.dp(10),
+            )
+            (unlock.layoutParams as? FrameLayout.LayoutParams)?.apply {
+                leftMargin = maxOf(app.dp(16), app.leftInset)
+                topMargin = app.dp(16)
+            }
+        } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            controlsContent.setPadding(
+                app.dp(16),
+                app.topInset + app.dp(8),
+                app.dp(16),
+                app.bottomInset + app.dp(10),
+            )
+            (unlock.layoutParams as? FrameLayout.LayoutParams)?.apply {
+                leftMargin = app.dp(16)
+                topMargin = app.topInset + app.dp(16)
+            }
+        }
+        if (lowerBar.childCount == 9) {
+            val sideGap = if (isLand) app.dp(10) else app.dp(2)
+            val centerGap = if (isLand) app.dp(16) else app.dp(6)
+            (lowerBar.getChildAt(0).layoutParams as? LinearLayout.LayoutParams)?.rightMargin = sideGap
+            (lowerBar.getChildAt(3).layoutParams as? LinearLayout.LayoutParams)?.rightMargin = centerGap
+            (lowerBar.getChildAt(4).layoutParams as? LinearLayout.LayoutParams)?.rightMargin = centerGap
+            (lowerBar.getChildAt(7).layoutParams as? LinearLayout.LayoutParams)?.rightMargin = sideGap
+            lowerBar.requestLayout()
+        }
+        controlsContent.requestLayout()
+        unlock.requestLayout()
+    }
+
+    fun restoreSystemBars() {
+        val controller =
+            androidx.core.view.WindowCompat.getInsetsController(app.window, app.window.decorView)
+        controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            app.window.attributes =
+                app.window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+        }
     }
 
     fun restoreAspect() {
-        val modes = MediaPlayer.ScaleType.values()
-        vlc.videoScale = modes.firstOrNull { it.name == app.pref(aspectKey()) } ?: modes.first()
+        updateSystemBars()
+        val saved = app.pref(aspectKey())
+        val option =
+            PlayerAspectOption.values().firstOrNull { it.label == saved }
+                ?: PlayerAspectOption.ORIGINAL
+        currentAspect = option
+        option.apply(vlc)
     }
 
     fun closePanel(): Boolean {
@@ -810,6 +1023,21 @@ class PlayerScreen(val app: FLUXApp, val item: Item, preset: Int = 0) {
         active.dismiss()
         return true
     }
+
+    fun showCustomPanel(popupWindow: PopupWindow) {
+        closePanel()
+        popup =
+            popupWindow.apply {
+                setOnDismissListener {
+                    popup = null
+                    reveal()
+                }
+            }
+    }
+
+    fun landscapeMode() = landscape()
+
+    fun showFeedback(message: String) = feedback(message)
 
     fun panel(name: String, rows: List<String>, selected: Int = -1, action: (Int) -> Unit) {
         closePanel()
