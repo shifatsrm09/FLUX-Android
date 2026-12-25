@@ -35,6 +35,28 @@ data class EpisodeRef(
     )
 }
 
+data class PosterNode(
+    val title: String,
+    val url: String,
+    val kind: String = "directory",
+    val poster: String = "",
+) {
+    constructor(item: Item) : this(
+        title = item.title,
+        url = item.artworkSource.ifBlank { item.url },
+        kind = item.kind,
+        poster = item.poster,
+    )
+
+    val item: Item get() = Item(title = title, url = url, kind = kind, poster = poster)
+
+    val id: String get() = url.substringBefore('?').substringBefore('#').trimEnd('/')
+}
+
+private val seasonTitleRegex = Regex("""(?i)^\s*(?:season|s)[ ._-]*\d{1,3}\b""")
+private val bareEpisodeTitleRegex = Regex("""(?i)^(?:ep(?:isode)?|e)[ ._-]*\d+""")
+private val episodicTitleRegex = Regex("""(?i)\b(?:s\d{1,2}\s*e|ep(?:isode)?|e)[ ._-]*\d+""")
+
 data class Item(
     val title: String,
     val url: String,
@@ -44,6 +66,7 @@ data class Item(
     val posterTitle: String = "",
     val episodes: List<EpisodeRef> = emptyList(),
     val artworkSource: String = "",
+    val artworkParents: List<PosterNode> = emptyList(),
 ) {
     fun save(): JSONObject {
         val obj =
@@ -72,6 +95,54 @@ data class Item(
         row.optJSONArray("episodes")?.rows()?.map(::EpisodeRef).orEmpty(),
         row.optString("artworkSource"),
     )
+
+    /** Matches FLUX-iOS MediaItem.posterParents (PosterFamily.swift). */
+    fun posterParents(): List<PosterNode> {
+        if (artworkParents.isNotEmpty()) return artworkParents
+        val source = artworkSource.ifBlank { url }
+        if (kind != "video" && kind != "directory") return emptyList()
+        val clean = source.substringBefore('?').substringBefore('#').trimEnd('/')
+        val parentUrl = clean.substringBeforeLast('/', "")
+        val parentName = parentUrl.substringAfterLast('/').decodedTitle()
+        if (parentName.isBlank() || parentUrl.endsWith(":/")) return emptyList()
+        fun folder(u: String, n: String) = PosterNode(title = n, url = u, kind = "directory")
+        if (seasonTitleRegex.containsMatchIn(parentName)) {
+            val grandUrl = parentUrl.substringBeforeLast('/', "")
+            val grandName = grandUrl.substringAfterLast('/').decodedTitle()
+            return buildList {
+                add(folder(parentUrl, parentName))
+                if (grandName.isNotBlank() && !grandUrl.endsWith(":/")) {
+                    add(folder(grandUrl, grandName))
+                }
+            }
+        }
+        if (seasonTitleRegex.containsMatchIn(title) || (kind == "video" && bareEpisodeTitleRegex.containsMatchIn(title))) {
+            if (parentName !in listOf("FLUX", "FLUX Downloads", "Downloads", "Imports")) {
+                return listOf(folder(parentUrl, parentName))
+            }
+        }
+        return emptyList()
+    }
+
+    /** Matches FLUX-iOS MediaItem.withPosterParent(_:) (PosterFamily.swift). */
+    fun withPosterParent(parent: Item): Item {
+        val episodic = episodicTitleRegex.containsMatchIn(title)
+        val allow =
+            parent.kind == "post" ||
+                parent.kind == "icc" ||
+                (parent.kind == "directory" &&
+                    (seasonTitleRegex.containsMatchIn(title) ||
+                        seasonTitleRegex.containsMatchIn(parent.title) ||
+                        (kind == "video" && episodic && parent.detail.isBlank())))
+        if (!allow) return this
+        val inheritedPosterTitle =
+            if (posterTitle.isBlank() && (parent.kind == "post" || parent.kind == "icc")) parent.title
+            else posterTitle
+        return copy(
+            posterTitle = inheritedPosterTitle,
+            artworkParents = listOf(PosterNode(parent)) + parent.posterParents(),
+        )
+    }
 }
 
 val servers = listOf("Dhaka Flix", "ICC FTP", "Circle FTP")

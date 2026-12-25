@@ -56,7 +56,7 @@ fun FLUXApp.listing(item: Item): List<Item> {
                     if (url.contains("player.php"))
                         html().select("a[download],source[src]").map {
                             val src = it.absUrl(if (it.tagName() == "a") "href" else "src")
-                            Item(src.fileName(), src, poster = poster)
+                            Item(src.fileName(), src, poster = poster, posterTitle = title)
                         }
                     else
                         html().select("a[href*=play=] img").map {
@@ -103,6 +103,8 @@ fun FLUXApp.listing(item: Item): List<Item> {
             }
             .filter { it.url.startsWith("http://") || it.url.startsWith("https://") }
             .distinctBy { it.url }
+            .map { it.withPosterParent(item) }
+            .also { PosterEngine.registerChildren(it, item) }
             .sortedBy {
                 it.title.lowercase().replace(Regex("[0-9]+")) { n -> n.value.padStart(9, '0') }
             }

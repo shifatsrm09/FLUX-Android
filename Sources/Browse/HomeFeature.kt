@@ -207,6 +207,12 @@ fun FLUXApp.homeBackdrop(movie: Item, upcoming: Item?, heightPx: Int): HomeBackd
                     updateTopCropMatrix()
                 }
             }
+    // Fallback artwork shown only if all remote banner sources fail (matches FLUX-iOS FeaturedPoster -> wideArtwork -> PosterArtwork)
+    val bannerFallback =
+        fallback(movie).apply {
+            visibility = View.GONE
+        }
+    container.addView(bannerFallback, FrameLayout.LayoutParams(MATCH, heightPx))
     container.addView(imageView, FrameLayout.LayoutParams(MATCH, heightPx))
 
     // Single smooth multi-stop scrim so artwork extends clearly behind logo, synopsis, and Play button,
@@ -250,11 +256,20 @@ fun FLUXApp.homeBackdrop(movie: Item, upcoming: Item?, heightPx: Int): HomeBackd
     container.addView(topHeaderScrim, FrameLayout.LayoutParams(MATCH, dp(180), Gravity.TOP))
 
     images.execute {
-        val posterUrl = movie.poster.ifBlank { info?.image("background").orEmpty() }
-        val posterBmp = HomeFeatureStore.loadImage(this, posterUrl, info?.imdbId, isLogo = false)
+        val posterUrl = movie.poster
+        val bgUrl = info?.image("background").orEmpty()
+        val posterBmp =
+            (if (posterUrl.isNotBlank()) HomeFeatureStore.loadImage(this, posterUrl, info?.imdbId, isLogo = false) else null)
+                ?: (if (bgUrl.isNotBlank()) HomeFeatureStore.loadImage(this, bgUrl, info?.imdbId, isLogo = false) else null)
+                ?: info?.imdbId?.let { PosterEngine.imdbArtwork(this, it) }
         main.post {
-            if (!isDestroyed && generation == token && posterBmp != null) {
-                imageView.setImageBitmap(posterBmp)
+            if (!isDestroyed && generation == token) {
+                if (posterBmp != null) {
+                    imageView.setImageBitmap(posterBmp)
+                } else {
+                    imageView.visibility = View.GONE
+                    bannerFallback.visibility = View.VISIBLE
+                }
             }
         }
         if (upcoming != null) {
