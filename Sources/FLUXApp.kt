@@ -17,7 +17,7 @@ import org.json.*
 
 const val MATCH = -1
 const val WRAP = -2
-val blue = Color.rgb(80, 101, 255)
+val blue = Color.rgb(88, 101, 242)
 val panel = Color.rgb(28, 28, 30)
 
 class FLUXApp : Activity() {
@@ -48,6 +48,12 @@ class FLUXApp : Activity() {
     var openSearch: (() -> Unit)? = null
     var allPicks = false
     var libraryQuery = ""
+    var downloadsQuery = ""
+    var libraryFolder: String? = null
+    var librarySelecting = false
+    val librarySelected = mutableSetOf<String>()
+    var downloadsSelecting = false
+    val downloadsSelected = mutableSetOf<String>()
     var importingFolderName: String? = null
     var cancelFolderImport: (() -> Unit)? = null
     var tab = 0
@@ -165,11 +171,17 @@ class FLUXApp : Activity() {
                 )
             }
         val nav =
-            row().apply { background = round(panel, 34).apply { setStroke(dp(1), Color.DKGRAY) } }
+            row().apply {
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                background =
+                    round(Color.rgb(28, 28, 30), 34).apply {
+                        setStroke(dp(1), Color.argb(55, 255, 255, 255))
+                    }
+            }
         listOf("Browse", "Bookmarks", "Library", "Settings").forEachIndexed { i, name ->
             val cell = column().apply { gravity = Gravity.CENTER }
             val color = if (tab == i) blue else Color.WHITE
-            if (tab == i) cell.background = round(Color.rgb(49, 49, 53), 30)
+            if (tab == i) cell.background = round(Color.rgb(10, 10, 12), 28)
             cell.addView(
                 ImageView(this).apply {
                     setImageResource(
@@ -182,16 +194,23 @@ class FLUXApp : Activity() {
                     )
                     setColorFilter(color)
                 },
-                LinearLayout.LayoutParams(dp(28), dp(28)),
+                LinearLayout.LayoutParams(dp(24), dp(24)).apply { bottomMargin = dp(2) },
             )
-            cell.addView(label(name, 11, true, color).apply { gravity = 17 })
+            cell.addView(label(name, 11, false, color).apply {
+                typeface = semibold()
+                gravity = 17
+            })
             cell.setOnClickListener {
                 tab = i
                 stack.clear()
                 if (i == 0) allPicks = false
+                if (i != 2) {
+                    librarySelecting = false
+                    librarySelected.clear()
+                }
                 render()
             }
-            nav.addView(cell, LinearLayout.LayoutParams(0, dp(58), 1f))
+            nav.addView(cell, LinearLayout.LayoutParams(0, dp(54), 1f))
         }
         root.addView(
             nav,
@@ -220,6 +239,15 @@ class FLUXApp : Activity() {
             player?.minimized == false -> dismissPlayer()
             stack.isNotEmpty() -> {
                 stack.removeAt(stack.lastIndex)
+                render()
+            }
+            tab == 2 && librarySelecting -> {
+                librarySelecting = false
+                librarySelected.clear()
+                render()
+            }
+            tab == 2 && libraryFolder != null -> {
+                libraryFolder = null
                 render()
             }
             tab != 0 -> {
@@ -309,6 +337,11 @@ class FLUXApp : Activity() {
             if (bold) setTypeface(typeface, Typeface.BOLD)
         }
 
+    fun semibold(): Typeface =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            Typeface.create(Typeface.SANS_SERIF, 600, false)
+        else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
     fun icon(resource: Int, name: String, action: () -> Unit) =
         ImageView(this).apply {
             setImageResource(resource)
@@ -359,31 +392,216 @@ class FLUXApp : Activity() {
 
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
-    fun choose(title: String, items: List<String>, action: (Int) -> Unit) {
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setItems(items.toTypedArray()) { _, i -> action(i) }
-            .show()
+    private fun fluxPopupRowBackground(selected: Boolean): android.graphics.drawable.Drawable {
+        val base = if (selected) Color.rgb(37, 37, 37) else Color.TRANSPARENT // #252525 vs transparent
+        val pressed = Color.rgb(29, 29, 29) // #1D1D1D
+        return android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), android.graphics.drawable.ColorDrawable(pressed))
+            addState(intArrayOf(), android.graphics.drawable.ColorDrawable(base))
+        }
+    }
+
+    private fun fluxPopupRowTextColor(selected: Boolean, destructive: Boolean): android.content.res.ColorStateList {
+        val normal =
+            when {
+                destructive -> Color.rgb(255, 69, 58)
+                selected -> Color.WHITE
+                else -> Color.rgb(204, 204, 204) // #CCCCCC
+            }
+        val pressed = if (destructive) Color.rgb(255, 105, 97) else Color.WHITE
+        return android.content.res.ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+            intArrayOf(pressed, normal),
+        )
+    }
+
+    private fun showFluxDialog(content: View): Dialog {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val wrapper =
+            FrameLayout(this).apply {
+                setPadding(dp(24), dp(24), dp(24), dp(24))
+                val maxW = minOf(dp(320), resources.displayMetrics.widthPixels - dp(48))
+                addView(content, FrameLayout.LayoutParams(maxW, WRAP, Gravity.CENTER))
+            }
+        dialog.setContentView(wrapper)
+        dialog.window?.apply {
+            setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
+            setDimAmount(0.4f) // #66000000 scrim per Agents/design.md
+            setLayout(MATCH, WRAP)
+            setGravity(Gravity.CENTER)
+        }
+        dialog.show()
+        return dialog
+    }
+
+    fun choose(
+        title: String,
+        items: List<String>,
+        subtitle: String? = null,
+        selectedIndex: Int = -1,
+        action: (Int) -> Unit,
+    ) {
+        val panelBg = Color.argb(245, 18, 18, 18) // #F5121212 per Agents/design.md
+        val box =
+            column().apply {
+                setBackgroundColor(panelBg)
+                setPadding(0, 0, 0, dp(6))
+            }
+        val header =
+            column().apply {
+                setPadding(dp(18), dp(18), dp(18), dp(10))
+                addView(label(title, 17, true, Color.WHITE).apply { maxLines = 2 })
+                if (!subtitle.isNullOrBlank()) {
+                    addView(
+                        label(subtitle, 13, false, Color.rgb(166, 166, 166)).apply {
+                            setLineSpacing(dp(2).toFloat(), 1f)
+                        },
+                        LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) },
+                    )
+                }
+            }
+        box.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        lateinit var dialog: Dialog
+        items.forEachIndexed { i, text ->
+            val isSelected = i == selectedIndex
+            val isDestructive =
+                text.equals("Delete", true) ||
+                    text.startsWith("Delete ", true) ||
+                    text.startsWith("Remove ", true)
+            val itemRow =
+                row().apply {
+                    background = fluxPopupRowBackground(isSelected)
+                    minimumHeight = dp(46)
+                    setPadding(dp(18), dp(10), dp(18), dp(10))
+                    isClickable = true
+                    isFocusable = true
+                    addView(
+                        TextView(this@FLUXApp).apply {
+                            this.text = text
+                            textSize = 15f
+                            typeface = if (isSelected) semibold() else Typeface.SANS_SERIF
+                            setTextColor(fluxPopupRowTextColor(isSelected, isDestructive))
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                        },
+                        LinearLayout.LayoutParams(0, WRAP, 1f),
+                    )
+                    if (isSelected) {
+                        addView(
+                            ImageView(this@FLUXApp).apply {
+                                setImageResource(R.drawable.ic_checkmark)
+                                setColorFilter(Color.WHITE)
+                                scaleType = ImageView.ScaleType.FIT_CENTER
+                            },
+                            LinearLayout.LayoutParams(dp(16), dp(16)).apply { leftMargin = dp(10) },
+                        )
+                    }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        action(i)
+                    }
+                }
+            box.addView(itemRow, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+        dialog = showFluxDialog(box)
     }
 
     fun input(
         title: String,
         initial: String = "",
         secret: Boolean = false,
+        subtitle: String? = null,
+        hint: String? = null,
+        confirmLabel: String = "OK",
         action: (String) -> Unit,
     ) {
+        val panelBg = Color.argb(245, 18, 18, 18) // #F5121212 per Agents/design.md
+        val box =
+            column().apply {
+                setBackgroundColor(panelBg)
+                setPadding(0, 0, 0, dp(6))
+            }
+        val header =
+            column().apply {
+                setPadding(dp(18), dp(18), dp(18), dp(10))
+                addView(label(title, 17, true, Color.WHITE))
+                if (!subtitle.isNullOrBlank()) {
+                    addView(
+                        label(subtitle, 13, false, Color.rgb(166, 166, 166)).apply {
+                            setLineSpacing(dp(2).toFloat(), 1f)
+                        },
+                        LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) },
+                    )
+                }
+            }
+        box.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
+
         val field =
             EditText(this).apply {
                 setSingleLine()
                 if (secret) inputType = 129
                 setText(initial)
+                setSelection(text.length)
+                if (!hint.isNullOrBlank()) this.hint = hint
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                setHintTextColor(Color.rgb(122, 122, 122))
+                setBackgroundColor(Color.rgb(29, 29, 29)) // #1D1D1D flat sharp field
+                setPadding(dp(12), dp(11), dp(12), dp(11))
             }
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(field)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("OK") { _, _ -> action(field.text.toString().trim()) }
-            .show()
+        box.addView(
+            field,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                setMargins(dp(18), dp(2), dp(18), dp(10))
+            },
+        )
+
+        lateinit var dialog: Dialog
+        val confirmRow =
+            row().apply {
+                background = fluxPopupRowBackground(selected = false)
+                minimumHeight = dp(46)
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                isClickable = true
+                addView(
+                    TextView(this@FLUXApp).apply {
+                        text = confirmLabel
+                        textSize = 15f
+                        typeface = semibold()
+                        setTextColor(blue)
+                    },
+                    LinearLayout.LayoutParams(MATCH, WRAP),
+                )
+                setOnClickListener {
+                    val value = field.text.toString().trim()
+                    dialog.dismiss()
+                    action(value)
+                }
+            }
+        val cancelRow =
+            row().apply {
+                background = fluxPopupRowBackground(selected = false)
+                minimumHeight = dp(46)
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                isClickable = true
+                addView(
+                    TextView(this@FLUXApp).apply {
+                        text = "Cancel"
+                        textSize = 15f
+                        setTextColor(fluxPopupRowTextColor(selected = false, destructive = false))
+                    },
+                    LinearLayout.LayoutParams(MATCH, WRAP),
+                )
+                setOnClickListener { dialog.dismiss() }
+            }
+        box.addView(confirmRow, LinearLayout.LayoutParams(MATCH, WRAP))
+        box.addView(cancelRow, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        dialog = showFluxDialog(box)
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        field.requestFocus()
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {

@@ -59,19 +59,20 @@ fun FLUXApp.pickFolderForImport() {
 
 fun FLUXApp.promptImportAction(uris: List<Uri>, isFolder: Boolean) {
     if (uris.isEmpty()) return
-    AlertDialog.Builder(this)
-        .setTitle("Import into FLUX")
-        .setMessage("Move removes the originals from their current location. Copy keeps them there.")
-        .setPositiveButton("Move to FLUX") { _, _ ->
-            if (isFolder) importFolderTree(uris.first(), move = true)
-            else importVideoUris(uris, move = true)
+    choose(
+        title = "Import into FLUX",
+        items = listOf("Move to FLUX", "Copy to FLUX", "Cancel"),
+        subtitle = "Move removes the originals from their current location. Copy keeps them there.",
+    ) { idx ->
+        when (idx) {
+            0 ->
+                if (isFolder) importFolderTree(uris.first(), move = true)
+                else importVideoUris(uris, move = true)
+            1 ->
+                if (isFolder) importFolderTree(uris.first(), move = false)
+                else importVideoUris(uris, move = false)
         }
-        .setNeutralButton("Copy to FLUX") { _, _ ->
-            if (isFolder) importFolderTree(uris.first(), move = false)
-            else importVideoUris(uris, move = false)
-        }
-        .setNegativeButton("Cancel", null)
-        .show()
+    }
 }
 
 fun FLUXApp.importVideoUris(uris: List<Uri>, move: Boolean) {

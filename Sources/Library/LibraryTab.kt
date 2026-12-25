@@ -107,34 +107,79 @@ fun FLUXApp.actions(item: Item) {
 fun FLUXApp.library() {
     reloadLibraryFiles()
     refreshDownloads()
+    // Match iOS LibraryTab exact edge-to-edge padding (16dp horizontal on sections)
+    body.setPadding(0, 0, 0, 0)
+    body.isFocusableInTouchMode = true
+    if (libraryQuery.isEmpty()) body.requestFocus()
+
+    val secondary = Color.argb(153, 235, 235, 245) // iOS .secondary on dark background
     val activeCount = downloader.activeCount()
-    val downloadsBtn =
-        FrameLayout(this).apply {
+
+    fun headerIcon(resId: Int, iconDp: Int, desc: String, onClick: () -> Unit): FrameLayout {
+        return FrameLayout(this).apply {
+            contentDescription = desc
             addView(
-                button("↓") { push { downloads() } },
-                FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER),
+                ImageView(this@library).apply {
+                    setImageResource(resId)
+                    setColorFilter(Color.WHITE)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                },
+                FrameLayout.LayoutParams(dp(iconDp), dp(iconDp), Gravity.CENTER),
             )
-            if (activeCount > 0) {
-                val badge =
-                    label(if (activeCount > 99) "99+" else activeCount.toString(), 10, true, Color.WHITE)
-                        .apply {
-                            background = round(blue, 10)
-                            gravity = Gravity.CENTER
-                            setPadding(dp(4), dp(1), dp(4), dp(1))
-                            minWidth = dp(16)
-                            minHeight = dp(16)
-                        }
-                addView(
-                    badge,
-                    FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END).apply {
-                        topMargin = dp(4)
-                        rightMargin = dp(2)
-                    },
-                )
+            setOnClickListener { onClick() }
+        }
+    }
+
+    val linkBtn =
+        headerIcon(R.drawable.ic_link, 21, "Open Link") {
+            input(
+                title = "Open Link",
+                initial = pref("link"),
+                subtitle = "Enter a direct video URL.",
+                hint = "https://server/video.mkv",
+                confirmLabel = "Play",
+            ) { url ->
+                val valid = webUrlOrNull(url)
+                if (valid != null) {
+                    if (enabled("saveWatchHistory")) put("link", valid)
+                    open(Item(valid.fileName(), valid))
+                } else toast("Enter a direct video URL.")
             }
         }
+
+    val downloadsBtn =
+        headerIcon(R.drawable.ic_arrow_down_circle, 21, "Downloads") { push { downloads() } }
+            .apply {
+                clipChildren = false
+                clipToPadding = false
+                if (activeCount > 0) {
+                    val badge =
+                        label(
+                                if (activeCount > 99) "99+" else activeCount.toString(),
+                                10,
+                                false,
+                                Color.WHITE,
+                            )
+                            .apply {
+                                typeface = semibold()
+                                background = round(blue, 10)
+                                gravity = Gravity.CENTER
+                                setPadding(dp(4), dp(1), dp(4), dp(1))
+                                minWidth = dp(16)
+                                minHeight = dp(16)
+                            }
+                    addView(
+                        badge,
+                        FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END).apply {
+                            topMargin = dp(2)
+                            rightMargin = 0
+                        },
+                    )
+                }
+            }
+
     val importBtn =
-        button("+") {
+        headerIcon(R.drawable.ic_plus, 20, "Import") {
             val opts =
                 if (importingFolderName == null) listOf("Import Files", "Import Folder")
                 else listOf("Import Files")
@@ -142,61 +187,83 @@ fun FLUXApp.library() {
                 if (i == 0) pickFilesForImport() else pickFolderForImport()
             }
         }
-    heading(
-        "Library",
-        button("↗") {
-            input("Open Link", pref("link")) { url ->
-                val valid = webUrlOrNull(url)
-                if (valid != null) {
-                    if (enabled("saveWatchHistory")) put("link", valid)
-                    open(Item(valid.fileName(), valid))
-                } else toast("Enter a direct video URL.")
-            }
-        },
-        downloadsBtn,
-        importBtn,
-    )
 
-    // Inline search field matching iOS LibraryTab
+    // Header: Text("Library").font(.title2.bold()) + Spacer + 3 icons, padding(.horizontal, 16), padding(.vertical, 8)
+    val headerRow =
+        row().apply {
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            clipChildren = false
+            clipToPadding = false
+            addView(
+                label("Library", 22, true, Color.WHITE),
+                LinearLayout.LayoutParams(0, WRAP, 1f),
+            )
+            addView(linkBtn, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(8) })
+            addView(
+                downloadsBtn,
+                LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(8) },
+            )
+            addView(importBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+        }
+    body.addView(headerRow, LinearLayout.LayoutParams(MATCH, WRAP))
+
+    // Search bar: HStack { magnifyingglass + TextField }, padding(10), white.opacity(0.08), radius 10
     val searchField =
         EditText(this).apply {
             setSingleLine()
+            background = null
+            setPadding(0, 0, 0, 0)
+            textSize = 16f
             hint = "Search downloaded videos"
             setText(libraryQuery)
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-            background = round(panel, 10)
-            pad(12, 10)
+            setHintTextColor(Color.argb(128, 235, 235, 245))
+        }
+    val searchBox =
+        row().apply {
+            background = round(Color.argb(20, 255, 255, 255), 10)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            addView(
+                ImageView(this@library).apply {
+                    setImageResource(R.drawable.search)
+                    setColorFilter(secondary)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                },
+                LinearLayout.LayoutParams(dp(17), dp(17)).apply { rightMargin = dp(8) },
+            )
+            addView(searchField, LinearLayout.LayoutParams(0, WRAP, 1f))
         }
     body.addView(
-        searchField,
-        LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) },
+        searchBox,
+        LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            setMargins(dp(16), 0, dp(16), dp(6))
+        },
     )
 
     importingFolderName?.let { name ->
         val banner =
             row().apply {
-                background = round(panel, 10)
-                pad(12, 8)
-                addView(ProgressBar(this@library), LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                    rightMargin = dp(10)
-                })
+                setPadding(dp(16), dp(6), dp(16), dp(6))
                 addView(
-                    label("Importing $name", 14).apply { maxLines = 1 },
+                    ProgressBar(this@library),
+                    LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(8) },
+                )
+                addView(
+                    label("Importing $name", 15, false, Color.WHITE).apply { maxLines = 1 },
                     LinearLayout.LayoutParams(0, WRAP, 1f),
                 )
                 addView(
-                    button("Cancel") { cancelFolderImport?.invoke() }.apply {
-                        textSize = 14f
-                        setTextColor(blue)
+                    label("Cancel", 15, false, blue).apply {
+                        setPadding(dp(8), dp(4), 0, dp(4))
+                        setOnClickListener { cancelFolderImport?.invoke() }
                     }
                 )
             }
-        body.addView(banner, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+        body.addView(banner, LinearLayout.LayoutParams(MATCH, WRAP))
     }
 
     val listContainer = column()
-    body.addView(listContainer)
+    body.addView(listContainer, LinearLayout.LayoutParams(MATCH, WRAP))
 
     fun renderFiles(q: String) {
         listContainer.removeAllViews()
@@ -207,11 +274,7 @@ fun FLUXApp.library() {
             val filtered =
                 if (q.isBlank()) all
                 else all.filter { it.title.contains(q, true) || it.detail.contains(q, true) }
-            if (filtered.isEmpty()) {
-                section(if (q.isBlank()) "No files yet" else "No matching files")
-            } else {
-                managedFiles(filtered)
-            }
+            managedLibraryFiles(filtered, query = q)
         } finally {
             body = prevBody
         }
@@ -366,37 +429,545 @@ fun FLUXApp.refreshDownloads(show: Boolean = false) {
 }
 
 fun FLUXApp.downloads() {
+    reloadLibraryFiles()
+    refreshDownloads()
+    body.setPadding(0, 0, 0, 0)
+    body.isFocusableInTouchMode = true
+    if (downloadsQuery.isEmpty()) body.requestFocus()
+
+    val secondary = Color.argb(153, 235, 235, 245) // iOS .secondary
+    val dividerColor = Color.argb(38, 255, 255, 255) // subtle hairline separator
+    val extensionRegex = Regex("""(?i)\.(mp4|mkv|avi|mov|webm|wmv|m4v|ts|mpg|mpeg|flv|m2ts|iso)$""")
+
     val speedLabel =
-        label("", 12, false, Color.LTGRAY).apply {
+        label("", 12, false, secondary).apply {
             typeface = Typeface.MONOSPACE
-            pad(8, 0)
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-    heading("Downloads", speedLabel, button("↻") { render() })
-    collecting?.let {
-        option("Finding videos in " + it.title, "Stop") {
-            collecting = null
-            render()
+
+    // Top bar matching iOS DownloadsScreen: circular back button left, centered "Downloads" title, speed right
+    val backBtn =
+        FrameLayout(this).apply {
+            background =
+                android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(Color.rgb(28, 28, 30))
+                    setStroke(dp(1), Color.argb(55, 255, 255, 255))
+                }
+            addView(
+                ImageView(this@downloads).apply {
+                    setImageResource(R.drawable.ic_chevron_left)
+                    setColorFilter(Color.WHITE)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                },
+                FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER),
+            )
+            setOnClickListener {
+                downloadsSelecting = false
+                downloadsSelected.clear()
+                onBackPressed()
+            }
         }
-    }
-    val page = body
-    val transfers = column()
-    page.addView(transfers)
+
+    val topBar =
+        FrameLayout(this).apply {
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(backBtn, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.START or Gravity.CENTER_VERTICAL))
+            addView(
+                label("Downloads", 17, true, Color.WHITE).apply { gravity = Gravity.CENTER },
+                FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER),
+            )
+            addView(
+                speedLabel,
+                FrameLayout.LayoutParams(WRAP, WRAP, Gravity.END or Gravity.CENTER_VERTICAL),
+            )
+        }
+    body.addView(topBar, LinearLayout.LayoutParams(MATCH, WRAP))
+
+    // Pill-shaped search bar matching iOS .searchable(prompt: "Search downloads")
+    val searchField =
+        EditText(this).apply {
+            setSingleLine()
+            background = null
+            setPadding(0, 0, 0, 0)
+            textSize = 16f
+            hint = "Search downloads"
+            setText(downloadsQuery)
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.argb(128, 235, 235, 245))
+        }
+    val searchBox =
+        row().apply {
+            background = round(Color.argb(20, 255, 255, 255), 22)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            addView(
+                ImageView(this@downloads).apply {
+                    setImageResource(R.drawable.search)
+                    setColorFilter(secondary)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                },
+                LinearLayout.LayoutParams(dp(17), dp(17)).apply { rightMargin = dp(8) },
+            )
+            addView(searchField, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+    body.addView(
+        searchBox,
+        LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            setMargins(dp(16), dp(4), dp(16), dp(6))
+        },
+    )
+
+    val listContainer = column()
+    body.addView(listContainer, LinearLayout.LayoutParams(MATCH, WRAP))
+
     val token = generation
     val meter = DownloadSpeedMeter()
 
-    fun update() {
-        if (generation != token || isDestroyed) return
-        transfers.removeAllViews()
-        val old = items("files")
-        body = transfers
-        try {
-            refreshDownloads(true)
-        } finally {
-            body = page
+    fun renderDownloadsList() {
+        listContainer.removeAllViews()
+        val q = downloadsQuery
+        val newest = enabled("sortNewest")
+
+        val pendingRaw = items("pending")
+        val completedRaw = items("files").filter { it.detail != "Imports" }
+        val pendingFiltered =
+            if (q.isBlank()) pendingRaw
+            else pendingRaw.filter { it.title.contains(q, true) || it.detail.contains(q, true) }
+        val completedFiltered =
+            if (q.isBlank()) completedRaw
+            else completedRaw.filter { it.title.contains(q, true) || it.detail.contains(q, true) }
+
+        val sortedPending =
+            (if (newest) pendingFiltered else pendingFiltered.sortedBy { it.title.lowercase() })
+                .sortedByDescending { downloader.state(it.url)?.status == "Downloading" }
+        val sortedCompleted =
+            if (newest) completedFiltered else completedFiltered.sortedBy { it.title.lowercase() }
+
+        val totalCount = sortedPending.size + sortedCompleted.size
+        val validPendingUrls = sortedPending.map { it.url }.toSet()
+        downloadsSelected.retainAll(validPendingUrls)
+
+        // Toolbar row: "N items" ... [↑↓ Sort] [Select]
+        val tools =
+            row().apply {
+                setPadding(dp(16), 0, dp(16), 0)
+                minimumHeight = dp(44)
+            }
+        if (downloadsSelecting) {
+            tools.addView(
+                label("${downloadsSelected.size} selected", 15, false, Color.WHITE),
+                LinearLayout.LayoutParams(0, WRAP, 1f),
+            )
+            tools.addView(
+                label("Selection", 15, false, blue).apply {
+                    setPadding(dp(6), dp(8), dp(6), dp(8))
+                    setOnClickListener {
+                        choose("Selection", listOf("Select all shown", "Clear selection")) { idx ->
+                            if (idx == 0) downloadsSelected.addAll(validPendingUrls)
+                            else downloadsSelected.clear()
+                            renderDownloadsList()
+                        }
+                    }
+                },
+                LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(8) },
+            )
+            tools.addView(
+                label("Done", 15, false, blue).apply {
+                    setPadding(dp(6), dp(8), 0, dp(8))
+                    setOnClickListener {
+                        downloadsSelecting = false
+                        downloadsSelected.clear()
+                        renderDownloadsList()
+                    }
+                }
+            )
+        } else {
+            tools.addView(
+                label(if (totalCount == 1) "1 items" else "$totalCount items", 15, false, secondary),
+                LinearLayout.LayoutParams(0, WRAP, 1f),
+            )
+            val sortBtn =
+                row().apply {
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                    addView(
+                        ImageView(this@downloads).apply {
+                            setImageResource(R.drawable.ic_sort)
+                            setColorFilter(blue)
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                        },
+                        LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(5) },
+                    )
+                    addView(label("Sort", 15, false, blue))
+                    setOnClickListener {
+                        choose(
+                            title = "Sort",
+                            items = listOf("Name", "Recently added"),
+                            selectedIndex = if (newest) 1 else 0,
+                        ) {
+                            put("sortNewest", (it == 1).toString())
+                            renderDownloadsList()
+                        }
+                    }
+                }
+            tools.addView(sortBtn, LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(10) })
+            tools.addView(
+                label("Select", 15, false, blue).apply {
+                    setPadding(dp(4), dp(8), 0, dp(8))
+                    setOnClickListener {
+                        downloadsSelecting = true
+                        downloadsSelected.clear()
+                        renderDownloadsList()
+                    }
+                }
+            )
         }
-        if (items("files") != old) {
-            render()
+        listContainer.addView(tools, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        collecting?.let {
+            val collectRow =
+                row().apply {
+                    setPadding(dp(16), dp(10), dp(16), dp(10))
+                    addView(
+                        ProgressBar(this@downloads),
+                        LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(12) },
+                    )
+                    addView(
+                        label("Finding videos in ${it.title}", 15, false, Color.WHITE),
+                        LinearLayout.LayoutParams(0, WRAP, 1f),
+                    )
+                    addView(
+                        label("Stop", 15, false, blue).apply {
+                            setPadding(dp(8), dp(6), 0, dp(6))
+                            setOnClickListener {
+                                collecting = null
+                                renderDownloadsList()
+                            }
+                        }
+                    )
+                }
+            listContainer.addView(collectRow, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+
+        if (totalCount == 0 && collecting == null) {
+            listContainer.addView(
+                label(
+                        if (q.isBlank()) "No downloads yet" else "No matching files",
+                        15,
+                        false,
+                        secondary,
+                    )
+                    .apply {
+                        gravity = Gravity.CENTER
+                        setPadding(dp(16), dp(36), dp(16), dp(16))
+                    },
+                LinearLayout.LayoutParams(MATCH, WRAP),
+            )
             return
+        }
+
+        fun addDivider() {
+            listContainer.addView(
+                View(this@downloads).apply { setBackgroundColor(dividerColor) },
+                LinearLayout.LayoutParams(MATCH, 1).apply {
+                    setMargins(dp(56), 0, dp(16), 0)
+                },
+            )
+        }
+
+        // Pending / active transfers first
+        for (item in sortedPending) {
+            val state = downloader.state(item.url)
+            val status = state?.status ?: if (item.file.exists()) "Complete" else "Paused"
+            val received = state?.received?.get() ?: 0L
+            val expected = state?.expected ?: -1L
+            val bytesText = Formatter.formatFileSize(this, received)
+            val subtitle =
+                if (expected > 0 && status == "Downloading")
+                    "$status · ${received * 100 / expected}% · $bytesText"
+                else "$status · $bytesText"
+
+            val itemRow =
+                row().apply {
+                    setPadding(dp(16), dp(12), dp(8), dp(12))
+                    minimumHeight = dp(64)
+                    val iconRes =
+                        if (downloadsSelecting)
+                            if (item.url in downloadsSelected) R.drawable.ic_check_circle
+                            else R.drawable.ic_circle
+                        else R.drawable.ic_arrow_down_circle
+                    addView(
+                        ImageView(this@downloads).apply {
+                            setImageResource(iconRes)
+                            setColorFilter(Color.WHITE)
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                        },
+                        LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                            leftMargin = dp(3)
+                            rightMargin = dp(15)
+                        },
+                    )
+                    val info =
+                        column().apply {
+                            addView(
+                                label(item.title.replace(extensionRegex, ""), 16, false, Color.WHITE)
+                                    .apply {
+                                        maxLines = 2
+                                        ellipsize = android.text.TextUtils.TruncateAt.END
+                                        setLineSpacing(dp(3).toFloat(), 1f)
+                                    }
+                            )
+                            addView(
+                                label(subtitle, 12, false, secondary),
+                                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(5) },
+                            )
+                            if (status == "Downloading" && expected > 0) {
+                                val bar =
+                                    ProgressBar(
+                                        this@downloads,
+                                        null,
+                                        android.R.attr.progressBarStyleHorizontal,
+                                    )
+                                bar.max = 1000
+                                bar.progress = (received * 1000 / expected).toInt().coerceIn(0, 1000)
+                                bar.progressTintList = android.content.res.ColorStateList.valueOf(blue)
+                                addView(
+                                    bar,
+                                    LinearLayout.LayoutParams(MATCH, dp(4)).apply {
+                                        topMargin = dp(6)
+                                    },
+                                )
+                            }
+                        }
+                    addView(info, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+                    if (!downloadsSelecting) {
+                        val paused = status == "Paused" || status == "Failed"
+                        addView(
+                            FrameLayout(this@downloads).apply {
+                                addView(
+                                    ImageView(this@downloads).apply {
+                                        setImageResource(
+                                            if (paused) R.drawable.play else R.drawable.ic_pause_fill
+                                        )
+                                        setColorFilter(Color.WHITE)
+                                        scaleType = ImageView.ScaleType.FIT_CENTER
+                                    },
+                                    FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER),
+                                )
+                                setOnClickListener {
+                                    val src = pref("source:" + item.url)
+                                    if (paused && src.isNotBlank()) {
+                                        downloader.resume(item.copy(url = src), item.file, item.url) {
+                                            completeDownload(item)
+                                        }
+                                    } else {
+                                        downloader.pause(item.url)
+                                    }
+                                    renderDownloadsList()
+                                }
+                            },
+                            LinearLayout.LayoutParams(dp(44), dp(44)),
+                        )
+                        addView(
+                            FrameLayout(this@downloads).apply {
+                                addView(
+                                    ImageView(this@downloads).apply {
+                                        setImageResource(R.drawable.ic_xmark)
+                                        setColorFilter(Color.WHITE)
+                                        scaleType = ImageView.ScaleType.FIT_CENTER
+                                    },
+                                    FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER),
+                                )
+                                setOnClickListener {
+                                    removeFile(item)
+                                    renderDownloadsList()
+                                }
+                            },
+                            LinearLayout.LayoutParams(dp(44), dp(44)),
+                        )
+                    }
+
+                    setOnClickListener {
+                        if (downloadsSelecting) {
+                            if (!downloadsSelected.add(item.url)) downloadsSelected.remove(item.url)
+                            renderDownloadsList()
+                        }
+                    }
+                }
+            listContainer.addView(itemRow, LinearLayout.LayoutParams(MATCH, WRAP))
+            addDivider()
+        }
+
+        // Completed downloads (matching iOS screenshot: film icon, 2-line title, "Complete · 2.25 GB", blue doc-search icon)
+        for (item in sortedCompleted) {
+            val sizeText = Formatter.formatFileSize(this, item.file.length())
+            val statusPrefix = if (item.detail == "Viewing cache") "Viewing cache" else "Complete"
+            val subtitle = "$statusPrefix · $sizeText"
+
+            fun revealInLibrary() {
+                libraryQuery = ""
+                libraryFolder = null
+                downloadsSelecting = false
+                downloadsSelected.clear()
+                stack.clear()
+                tab = 2
+                render()
+            }
+
+            val itemRow =
+                row().apply {
+                    setPadding(dp(16), dp(12), dp(8), dp(12))
+                    minimumHeight = dp(64)
+                    addView(
+                        ImageView(this@downloads).apply {
+                            setImageResource(R.drawable.ic_film)
+                            setColorFilter(Color.WHITE)
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                        },
+                        LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                            leftMargin = dp(3)
+                            rightMargin = dp(15)
+                        },
+                    )
+                    val info =
+                        column().apply {
+                            addView(
+                                label(item.title.replace(extensionRegex, ""), 16, false, Color.WHITE)
+                                    .apply {
+                                        maxLines = 2
+                                        ellipsize = android.text.TextUtils.TruncateAt.END
+                                        setLineSpacing(dp(3).toFloat(), 1f)
+                                    }
+                            )
+                            addView(
+                                label(subtitle, 12, false, secondary),
+                                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(5) },
+                            )
+                        }
+                    addView(info, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+                    if (!downloadsSelecting) {
+                        addView(
+                            FrameLayout(this@downloads).apply {
+                                contentDescription = "Show in Library"
+                                addView(
+                                    ImageView(this@downloads).apply {
+                                        setImageResource(R.drawable.ic_doc_search)
+                                        setColorFilter(blue)
+                                        scaleType = ImageView.ScaleType.FIT_CENTER
+                                    },
+                                    FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER),
+                                )
+                                setOnClickListener { revealInLibrary() }
+                            },
+                            LinearLayout.LayoutParams(dp(44), dp(44)),
+                        )
+                    }
+
+                    setOnClickListener {
+                        if (!downloadsSelecting) revealInLibrary()
+                    }
+                    setOnLongClickListener {
+                        choose(
+                            title = item.title.replace(extensionRegex, ""),
+                            items = listOf("Show in Library", "Delete permanently"),
+                            subtitle = subtitle,
+                        ) { idx ->
+                            if (idx == 0) revealInLibrary()
+                            else {
+                                choose("Delete 1 item?", listOf("Delete", "Cancel")) { c ->
+                                    if (c == 0) {
+                                        removeFile(item)
+                                        renderDownloadsList()
+                                    }
+                                }
+                            }
+                        }
+                        true
+                    }
+                }
+            listContainer.addView(itemRow, LinearLayout.LayoutParams(MATCH, WRAP))
+            addDivider()
+        }
+
+        // Bottom selection action bar for active transfers
+        if (downloadsSelecting) {
+            val hasSel = downloadsSelected.isNotEmpty()
+            val actionBar =
+                row().apply {
+                    setBackgroundColor(Color.argb(13, 255, 255, 255))
+                    setPadding(dp(16), 0, dp(16), 0)
+                    minimumHeight = dp(52)
+                    addView(
+                        label("Transfers", 15, false, if (hasSel) blue else secondary).apply {
+                            setPadding(0, dp(12), dp(12), dp(12))
+                            if (hasSel) {
+                                setOnClickListener {
+                                    choose(
+                                        "Transfers",
+                                        listOf("Pause selected", "Resume selected"),
+                                    ) { idx ->
+                                        val chosen =
+                                            sortedPending.filter { it.url in downloadsSelected }
+                                        for (item in chosen) {
+                                            if (idx == 0) downloader.pause(item.url)
+                                            else {
+                                                val src = pref("source:" + item.url)
+                                                if (src.isNotBlank()) {
+                                                    downloader.resume(
+                                                        item.copy(url = src),
+                                                        item.file,
+                                                        item.url,
+                                                    ) { completeDownload(item) }
+                                                }
+                                            }
+                                        }
+                                        renderDownloadsList()
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    addView(View(this@downloads), LinearLayout.LayoutParams(0, 1, 1f))
+                    addView(
+                        label(
+                                "Delete",
+                                15,
+                                false,
+                                if (hasSel) Color.rgb(255, 69, 58) else secondary,
+                            )
+                            .apply {
+                                setPadding(dp(8), dp(12), 0, dp(12))
+                                if (hasSel) {
+                                    setOnClickListener {
+                                        val chosen =
+                                            sortedPending.filter { it.url in downloadsSelected }
+                                        choose(
+                                            "Delete ${chosen.size} ${if (chosen.size == 1) "item" else "items"}?",
+                                            listOf("Delete", "Cancel"),
+                                        ) {
+                                            if (it == 0) {
+                                                chosen.forEach { file -> removeFile(file) }
+                                                downloadsSelected.clear()
+                                                downloadsSelecting = false
+                                                renderDownloadsList()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                    )
+                }
+            listContainer.addView(actionBar, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+    }
+
+    fun tick() {
+        if (generation != token || isDestroyed) return
+        val oldFiles = items("files")
+        refreshDownloads(false)
+        if (items("files") != oldFiles || items("pending").isNotEmpty()) {
+            renderDownloadsList()
         }
         val activeMap =
             downloader.transfers
@@ -408,10 +979,15 @@ fun FLUXApp.downloads() {
         } else {
             speedLabel.text = ""
         }
-        if (items("pending").isEmpty() && collecting == null) section("No active downloads")
-        else main.postDelayed({ update() }, 1000)
+        if (items("pending").isNotEmpty() || collecting != null) {
+            main.postDelayed({ tick() }, 1000)
+        }
     }
-    refreshDownloads()
-    update()
-    if (token == generation) managedFiles(items("files"), showReveal = true)
+
+    renderDownloadsList()
+    tick()
+    searchField.doAfterTextChanged {
+        downloadsQuery = it?.toString().orEmpty()
+        renderDownloadsList()
+    }
 }
